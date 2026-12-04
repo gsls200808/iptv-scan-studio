@@ -356,6 +356,13 @@ function openPreview(it: ScanItem) {
   if (it.screenshot) preview.value = it;
 }
 
+function editFromPreview() {
+  if (!preview.value) return;
+  const it = preview.value;
+  preview.value = null;
+  startEdit(it);
+}
+
 function onKey(e: KeyboardEvent) {
   if (e.key === "Escape") preview.value = null;
 }
@@ -613,18 +620,17 @@ onUnmounted(() => {
           <p class="empty-tip">结果会实时出现在这里，自动显示截图画面对照台标。</p>
         </div>
 
-        <div v-else class="cards">
-          <article v-for="it in list" :key="it.id" class="card">
-            <div class="shot" @click="openPreview(it)">
+        <div v-else class="rows">
+          <div v-for="it in list" :key="it.id" class="row">
+            <label class="pick" title="选择该频道">
+              <input type="checkbox" :checked="isSelected(it.id)" @change="toggleSelect(it.id)" />
+            </label>
+            <div class="thumb" :class="{ empty: !it.screenshot }" @click="openPreview(it)">
               <img v-if="it.screenshot" :src="thumb(it)" alt="" loading="lazy" />
-              <div v-else class="no-shot">{{ it.frames.length ? "无画面" : "待抓帧" }}</div>
-              <span class="badge" :class="it.status">{{ statusText(it.status) }}</span>
-              <label class="pick" title="选择该频道" @click.stop>
-                <input type="checkbox" :checked="isSelected(it.id)" @change="toggleSelect(it.id)" />
-              </label>
+              <span v-else>{{ it.frames.length ? "无画面" : "待抓帧" }}</span>
             </div>
-            <div class="card-body">
-              <div class="names">
+            <div class="info">
+              <div class="headline">
                 <div v-if="editingId === it.id" class="name-edit">
                   <input
                     v-model="editName"
@@ -635,40 +641,41 @@ onUnmounted(() => {
                   <button class="ghost tiny" @click="saveEdit(it)">保存</button>
                   <button class="ghost tiny" @click="cancelEdit">取消</button>
                 </div>
-                <div v-else class="orig" :title="displayName(it)">
-                  {{ displayName(it) }}
+                <template v-else>
+                  <button
+                    class="name"
+                    :title="`${displayName(it)}（点击改名）`"
+                    @click="startEdit(it)"
+                  >
+                    {{ displayName(it) }}
+                  </button>
                   <span v-if="it.manual_name" class="manual-tag">手动</span>
-                </div>
-                <div class="rec">
-                  <template v-if="it.recognized">
-                    <span class="dot" />{{ it.recognized }}
-                    <em>{{ Math.round(it.confidence * 100) }}%</em>
-                  </template>
-                  <span v-else class="muted">{{ it.note || "未识别" }}</span>
-                </div>
-                <div v-if="it.corrected" class="correct">建议改为 “{{ it.corrected }}”</div>
+                </template>
+                <span class="state" :class="it.status">{{ statusText(it.status) }}</span>
+                <span v-if="it.latency_ms" class="latency">{{ it.latency_ms }} ms</span>
               </div>
-              <div class="meta">
-                <span class="url" :title="it.url">{{ it.url }}</span>
-                <div class="meta-row">
-                  <span v-if="it.latency_ms">{{ it.latency_ms }} ms</span>
-                  <span v-if="it.source">来源 {{ it.source }}</span>
-                </div>
-              </div>
-              <div class="card-actions">
-                <button class="ghost tiny" @click="copyUrl(it.url)">复制地址</button>
-                <button
-                  class="ghost tiny"
-                  :disabled="recogRunning || running"
-                  @click="recognizeTargets([it.id])"
-                >
-                  重抓帧识别
-                </button>
-                <button class="ghost tiny" @click="startEdit(it)">改名</button>
-                <button class="ghost tiny" :disabled="!it.screenshot" @click="openPreview(it)">放大</button>
+              <div class="url" :title="it.url">{{ it.url }}</div>
+              <div class="sub">
+                <span v-if="it.recognized" class="rec">
+                  <i class="dot" />{{ it.recognized }}<em>{{ Math.round(it.confidence * 100) }}%</em>
+                </span>
+                <span v-else class="muted">{{ it.note || "未识别" }}</span>
+                <span v-if="it.corrected" class="correct">建议改为 “{{ it.corrected }}”</span>
               </div>
             </div>
-          </article>
+            <div class="ops">
+              <button class="ghost tiny" @click="copyUrl(it.url)">复制地址</button>
+              <button
+                class="ghost tiny"
+                :disabled="recogRunning || running"
+                @click="recognizeTargets([it.id])"
+              >
+                重抓帧识别
+              </button>
+              <button class="ghost tiny" @click="startEdit(it)">改名</button>
+              <button class="ghost tiny" :disabled="!it.screenshot" @click="openPreview(it)">放大</button>
+            </div>
+          </div>
         </div>
       </section>
     </main>
@@ -682,6 +689,7 @@ onUnmounted(() => {
             <span v-if="preview.recognized" class="muted"> · {{ Math.round(preview.confidence * 100) }}%</span>
           </div>
           <code>{{ preview.url }}</code>
+          <button class="ghost" @click="editFromPreview">改名</button>
           <button class="ghost" @click="preview = null">关闭</button>
         </div>
       </div>
@@ -1141,69 +1149,27 @@ textarea {
   color: var(--muted);
   font-size: 12.5px;
 }
-.cards {
+.rows {
   flex: 1;
   overflow: auto;
-  padding: 14px;
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(330px, 1fr));
-  gap: 12px;
-  align-content: start;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
 }
-.card {
+.row {
   display: grid;
-  grid-template-columns: 150px 1fr;
+  grid-template-columns: 22px 92px minmax(0, 1fr) 176px;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 8px;
   background: var(--panel-2);
   border: 1px solid var(--line);
-  border-radius: 12px;
-  overflow: hidden;
-  min-height: 128px;
-}
-.shot {
-  position: relative;
-  background: #0a101a;
-  cursor: pointer;
-  overflow: hidden;
-}
-.shot img {
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-  display: block;
-}
-.no-shot {
-  height: 100%;
-  display: grid;
-  place-items: center;
-  color: #4d5f7d;
-  font-size: 12px;
-}
-.badge {
-  position: absolute;
-  top: 7px;
-  left: 7px;
-  font-size: 10.5px;
-  padding: 3px 7px;
-  border-radius: 6px;
-  background: rgba(10, 16, 26, 0.75);
-  color: var(--muted);
-  border: 1px solid var(--line);
-}
-.badge.valid {
-  color: #a9f0cd;
-  border-color: rgba(53, 199, 138, 0.4);
+  border-radius: 9px;
 }
 .pick {
-  position: absolute;
-  top: 6px;
-  right: 6px;
   display: grid;
   place-items: center;
-  width: 22px;
-  height: 22px;
-  border-radius: 6px;
-  background: rgba(10, 16, 26, 0.8);
-  border: 1px solid var(--line);
 }
 .pick input {
   width: auto;
@@ -1213,27 +1179,61 @@ textarea {
   accent-color: var(--accent);
   cursor: pointer;
 }
-.card-body {
-  padding: 11px 12px;
+.thumb {
+  width: 92px;
+  height: 52px;
+  border-radius: 6px;
+  overflow: hidden;
+  background: #0a101a;
+  cursor: pointer;
+}
+.thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+.thumb.empty {
+  display: grid;
+  place-items: center;
+  color: #4d5f7d;
+  font-size: 10.5px;
+  white-space: nowrap;
+}
+.info {
+  min-width: 0;
   display: flex;
   flex-direction: column;
+  gap: 2px;
+}
+.headline {
+  display: flex;
+  align-items: center;
   gap: 8px;
   min-width: 0;
 }
-.names {
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-}
-.orig {
+.name {
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--text);
+  font: inherit;
   font-weight: 700;
-  font-size: 13.5px;
+  font-size: 13px;
+  text-align: left;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  cursor: pointer;
+}
+.name:hover {
+  color: #dce8ff;
+  text-decoration: underline dotted;
+  text-underline-offset: 3px;
 }
 .manual-tag {
-  margin-left: 6px;
+  flex: none;
   font-size: 10px;
   font-weight: 600;
   color: #ffd591;
@@ -1241,21 +1241,59 @@ textarea {
   background: rgba(255, 176, 32, 0.08);
   padding: 1px 5px;
   border-radius: 5px;
-  vertical-align: 1px;
+}
+.state {
+  flex: none;
+  font-size: 10.5px;
+  padding: 1px 6px;
+  border-radius: 5px;
+  border: 1px solid var(--line);
+  color: var(--muted);
+}
+.state.valid {
+  color: #a9f0cd;
+  border-color: rgba(53, 199, 138, 0.4);
+  background: rgba(53, 199, 138, 0.08);
+}
+.state.invalid {
+  color: #ff9aa8;
+  border-color: rgba(255, 90, 110, 0.35);
+  background: rgba(255, 90, 110, 0.08);
+}
+.latency {
+  flex: none;
+  font-size: 11px;
+  color: var(--muted);
 }
 .name-edit {
   display: flex;
   gap: 6px;
   align-items: center;
+  min-width: 0;
 }
 .name-edit input {
   flex: 1;
   min-width: 0;
-  padding: 6px 9px;
+  padding: 4px 8px;
   font-size: 12.5px;
 }
 .name-edit button {
   flex: none;
+}
+.url {
+  font-size: 11px;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.sub {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  font-size: 11.5px;
 }
 .rec {
   font-size: 12px;
@@ -1277,37 +1315,31 @@ textarea {
   font-size: 11px;
 }
 .correct {
-  font-size: 11.5px;
+  font-size: 11px;
   color: #ffd591;
   background: rgba(255, 176, 32, 0.08);
   border: 1px dashed rgba(255, 176, 32, 0.35);
-  padding: 4px 7px;
-  border-radius: 7px;
+  padding: 1px 7px;
+  border-radius: 6px;
 }
-.meta {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  min-width: 0;
+.ops {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 5px;
 }
-.url {
-  font-size: 11px;
-  color: var(--muted);
-  overflow: hidden;
-  text-overflow: ellipsis;
+.ops button {
+  padding-left: 4px;
+  padding-right: 4px;
   white-space: nowrap;
 }
-.meta-row {
-  display: flex;
-  gap: 10px;
-  font-size: 11px;
-  color: var(--muted);
-}
-.card-actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  margin-top: auto;
+@media (max-width: 980px) {
+  .row {
+    grid-template-columns: 20px 76px minmax(0, 1fr) 152px;
+  }
+  .thumb {
+    width: 76px;
+    height: 44px;
+  }
 }
 .lightbox {
   position: fixed;
@@ -1320,15 +1352,15 @@ textarea {
   padding: 30px;
 }
 .lightbox-inner {
-  max-width: 92vw;
-  max-height: 92vh;
+  max-width: 70vw;
+  max-height: 72vh;
   display: flex;
   flex-direction: column;
   gap: 10px;
 }
 .lightbox img {
-  max-width: 92vw;
-  max-height: 78vh;
+  max-width: 68vw;
+  max-height: 56vh;
   border-radius: 12px;
   border: 1px solid var(--line);
   box-shadow: 0 24px 60px rgba(0, 0, 0, 0.55);
