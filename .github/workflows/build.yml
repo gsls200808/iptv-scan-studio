@@ -135,12 +135,23 @@ jobs:
         run: |
           echo "::notice::disk $(df -h . | tail -1) | mem $(free -m 2>/dev/null | sed -n 2p)"
 
-      - name: 构建安装包（Windows）
+      - name: 构建免安装版（Windows）
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          npm run tauri build 2>&1 | Tee-Object -FilePath build.log
+          $ver = (Get-Content package.json -Raw | ConvertFrom-Json).version
+          npm run tauri build -- --no-bundle 2>&1 | Tee-Object -FilePath build.log
           if ($LASTEXITCODE -ne 0) { throw "tauri build failed with exit code $LASTEXITCODE" }
+          $rel = "src-tauri\target\release"
+          New-Item -ItemType Directory -Force -Path "$rel\models" | Out-Null
+          Copy-Item "models\*" "$rel\models" -Recurse -Force
+          Copy-Item "runtime\onnxruntime.dll" "$rel\onnxruntime.dll" -Force
+          $out = "$rel\bundle\portable"
+          New-Item -ItemType Directory -Force -Path $out | Out-Null
+          Compress-Archive -Path "$rel\iptv-scan-studio.exe", "$rel\onnxruntime.dll", "$rel\models" `
+            -DestinationPath "$out\IPTV-Scan-Studio_${ver}_windows-x64-portable.zip" `
+            -CompressionLevel Fastest -Force
+          Get-Item "$out\*.zip" | Select-Object Name,Length
 
       - name: 构建安装包（Unix）
         if: runner.os != 'Windows'
@@ -217,6 +228,18 @@ jobs:
           path: dist
           merge-multiple: true
 
+      - name: 清理历史 Release 中的打包工具残留
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api --paginate "repos/${{ github.repository }}/releases" --jq '.[].id' | while read -r rid; do
+            gh api --paginate "repos/${{ github.repository }}/releases/$rid/assets" \
+              --jq '.[] | select(.name | startswith("linuxdeploy")) | .id' | while read -r aid; do
+              echo "删除残留资源 $aid"
+              gh api -X DELETE "repos/${{ github.repository }}/releases/assets/$aid"
+            done
+          done
+
       - name: 创建 Release 并上传安装包
         uses: softprops/action-gh-release@v2
         with:
@@ -226,3 +249,4 @@ jobs:
             dist/**/*.deb
             dist/**/*.AppImage
             dist/**/*.dmg
+            dist/**/*.zip
