@@ -123,8 +123,38 @@ jobs:
       - name: 安装前端依赖
         run: npm ci
 
-      - name: 构建安装包
-        run: npm run tauri build
+      - name: 构建安装包（Windows）
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          npm run tauri build 2>&1 | Tee-Object -FilePath build.log
+          if ($LASTEXITCODE -ne 0) { throw "tauri build failed with exit code $LASTEXITCODE" }
+
+      - name: 构建安装包（Unix）
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          set -o pipefail
+          npm run tauri build 2>&1 | tee build.log
+
+      # 把失败日志转成注解，便于在运行页面直接看到根因
+      - name: 构建失败日志（Windows）
+        if: failure() && runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          Get-PSDrive C | Select-Object Used,Free | Format-List
+          if (Test-Path build.log) {
+            Get-Content build.log -Tail 20 | ForEach-Object { Write-Host "::error::$_" }
+          }
+
+      - name: 构建失败日志（Unix）
+        if: failure() && runner.os != 'Windows'
+        shell: bash
+        run: |
+          df -h . || true
+          (tail -n 20 build.log 2>/dev/null || true) | while IFS= read -r line; do
+            echo "::error::$line"
+          done
 
       - name: 上传三端制品
         uses: actions/upload-artifact@v4
