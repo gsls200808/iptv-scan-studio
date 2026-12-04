@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, reactive, ref, watch } from "vue";
+import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from "vue";
 import { listen } from "@tauri-apps/api/event";
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { open, save } from "@tauri-apps/plugin-dialog";
@@ -356,10 +356,34 @@ function openPreview(it: ScanItem) {
   if (it.screenshot) preview.value = it;
 }
 
+const previewIndex = computed(() =>
+  preview.value ? list.value.findIndex((it) => it.id === preview.value!.id) : -1,
+);
+const canPrev = computed(() => previewIndex.value > 0);
+const canNext = computed(
+  () => previewIndex.value >= 0 && previewIndex.value < list.value.length - 1,
+);
+
+function stepPreview(delta: number) {
+  if (!preview.value) return;
+  const target = list.value[previewIndex.value + delta];
+  if (target) preview.value = target;
+}
+
+async function closePreview() {
+  const id = preview.value?.id;
+  preview.value = null;
+  if (id == null) return;
+  await nextTick();
+  document
+    .querySelector(`.row[data-id="${id}"]`)
+    ?.scrollIntoView({ block: "center", behavior: "smooth" });
+}
+
 function editFromPreview() {
   if (!preview.value) return;
   const it = preview.value;
-  preview.value = null;
+  void closePreview();
   startEdit(it);
 }
 
@@ -621,7 +645,7 @@ onUnmounted(() => {
         </div>
 
         <div v-else class="rows">
-          <div v-for="it in list" :key="it.id" class="row">
+          <div v-for="it in list" :key="it.id" class="row" :data-id="it.id">
             <label class="pick" title="选择该频道">
               <input type="checkbox" :checked="isSelected(it.id)" @change="toggleSelect(it.id)" />
             </label>
@@ -680,17 +704,23 @@ onUnmounted(() => {
       </section>
     </main>
 
-    <div v-if="preview" class="lightbox" @click.self="preview = null">
+    <div v-if="preview" class="lightbox" @click.self="closePreview">
       <div class="lightbox-inner">
-        <img :src="convertFileSrc(preview.screenshot!)" alt="" />
+        <img v-if="preview.screenshot" :src="convertFileSrc(preview.screenshot!)" alt="" />
+        <div v-else class="lightbox-empty">该频道暂无抓帧</div>
         <div class="lightbox-bar">
           <div>
-            <strong>{{ preview.manual_name || preview.recognized || preview.name }}</strong>
+            <strong>{{ displayName(preview) }}</strong>
             <span v-if="preview.recognized" class="muted"> · {{ Math.round(preview.confidence * 100) }}%</span>
           </div>
           <code>{{ preview.url }}</code>
           <button class="ghost" @click="editFromPreview">改名</button>
-          <button class="ghost" @click="preview = null">关闭</button>
+          <button class="ghost" @click="closePreview">关闭</button>
+        </div>
+        <div class="lightbox-nav">
+          <button class="ghost" :disabled="!canPrev" @click="stepPreview(-1)">← 上一频道</button>
+          <span class="lightbox-pos">{{ previewIndex + 1 }} / {{ list.length }}</span>
+          <button class="ghost" :disabled="!canNext" @click="stepPreview(1)">下一频道 →</button>
         </div>
       </div>
     </div>
@@ -1382,6 +1412,29 @@ textarea {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.lightbox-empty {
+  width: 56vw;
+  max-width: 720px;
+  height: 36vh;
+  display: grid;
+  place-items: center;
+  color: var(--muted);
+  background: #0a101a;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+}
+.lightbox-nav {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+}
+.lightbox-pos {
+  min-width: 64px;
+  text-align: center;
+  font-size: 12px;
+  color: var(--muted);
 }
 .toast {
   position: fixed;
