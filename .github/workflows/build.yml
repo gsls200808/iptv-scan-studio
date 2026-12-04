@@ -95,15 +95,6 @@ jobs:
             libssl-dev \
             nasm
 
-      - name: 增加 Linux 交换空间
-        if: runner.os == 'Linux'
-        run: |
-          sudo fallocate -l 8G /swapfile
-          sudo chmod 600 /swapfile
-          sudo mkswap /swapfile
-          sudo swapon /swapfile
-          free -m
-
       # OCR 模型不随源码分发，构建制品时下载并打包
       - name: 下载 OCR 模型
         shell: bash
@@ -183,16 +174,17 @@ jobs:
         if: failure() && runner.os != 'Windows'
         shell: bash
         run: |
+          echo "build.log lines: $(wc -l < build.log 2>/dev/null || echo 0)"
           df -h . || true
           free -m || true
           echo "nasm: $(command -v nasm || echo missing)"
-          (tail -n 60 build.log 2>/dev/null || true) | while IFS= read -r line; do
-            echo "::error::$line"
+          (grep -v '^\s*Compiling ' build.log 2>/dev/null | tail -n 30 || true) | while IFS= read -r line; do
+            echo "::error::out $line"
           done
-          (grep -n -iE 'error(\[|:)|panic|killed|signal|not found|no space' build.log 2>/dev/null | tail -n 20 || true) | while IFS= read -r line; do
+          (grep -n -iE 'error(\[|:)|panic|killed|signal|not found|no space' build.log 2>/dev/null | tail -n 15 || true) | while IFS= read -r line; do
             echo "::error::grep $line"
           done
-          (sudo dmesg 2>/dev/null | tail -n 20 || true) | while IFS= read -r line; do
+          (sudo dmesg 2>/dev/null | grep -iE 'oom|killed|memory' | tail -n 10 || true) | while IFS= read -r line; do
             echo "::error::dmesg $line"
           done
 
