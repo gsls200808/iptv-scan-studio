@@ -195,3 +195,29 @@ jobs:
           path: src-tauri/target/release/bundle/**
           if-no-files-found: error
           compression-level: 0
+
+  # 推送 v* 标签时，把三端安装包发布到 GitHub Release（长期保留，不过期）
+  release:
+    name: publish-release
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+    steps:
+      - name: 下载三端制品
+        uses: actions/download-artifact@v4
+        with:
+          pattern: iptv-scan-studio-*
+          path: dist
+          merge-multiple: true
+
+      - name: 创建 Release 并上传安装包
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            dist/**/*.exe
+            dist/**/*.deb
+            dist/**/*.AppImage
+            dist/**/*.dmg
