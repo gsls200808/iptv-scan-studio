@@ -64,6 +64,7 @@ fn parse_m3u(text: &str) -> Vec<PlaylistItem> {
     for line in text.lines() {
         let l = line.trim();
         if let Some(rest) = l.strip_prefix("#EXTINF:") {
+            group.clear();
             if let Some(r) = &re {
                 if let Some(c) = r.captures(rest) {
                     group = c[1].to_string();

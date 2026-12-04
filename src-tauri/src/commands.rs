@@ -754,7 +754,6 @@ pub fn export_playlist(
     let items = state.scan.items.lock().map_err(|e| e.to_string())?.clone();
     let mut out = String::from("#EXTM3U\n");
     let mut count = 0usize;
-    let mut last_group = String::new();
     for it in items {
         if only_valid && it.status != "valid" {
             continue;
@@ -768,14 +767,16 @@ pub fn export_playlist(
         } else {
             it.name.clone()
         };
-        if it.group != last_group && !it.group.is_empty() {
-            out.push_str(&format!("#EXTGRP:{}\n", it.group));
-            last_group = it.group.clone();
+        // 仅保留原始列表自带的分组，不再输出 #EXTGRP；无分组则不带 group-title
+        let group = it.group.trim();
+        if group.is_empty() {
+            out.push_str(&format!("#EXTINF:-1,{}\n{}\n", name, it.url));
+        } else {
+            out.push_str(&format!(
+                "#EXTINF:-1 group-title=\"{}\",{}\n{}\n",
+                group, name, it.url
+            ));
         }
-        out.push_str(&format!(
-            "#EXTINF:-1 group-title=\"{}\",{}\n{}\n",
-            it.group, name, it.url
-        ));
         count += 1;
     }
     std::fs::write(&path, out).map_err(|e| format!("写入文件失败: {e}"))?;
