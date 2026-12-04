@@ -92,7 +92,17 @@ jobs:
             librsvg2-dev \
             patchelf \
             libxdo-dev \
-            libssl-dev
+            libssl-dev \
+            nasm
+
+      - name: 增加 Linux 交换空间
+        if: runner.os == 'Linux'
+        run: |
+          sudo fallocate -l 8G /swapfile
+          sudo chmod 600 /swapfile
+          sudo mkswap /swapfile
+          sudo swapon /swapfile
+          free -m
 
       # OCR 模型不随源码分发，构建制品时下载并打包
       - name: 下载 OCR 模型
@@ -174,8 +184,16 @@ jobs:
         shell: bash
         run: |
           df -h . || true
-          (tail -n 40 build.log 2>/dev/null || true) | while IFS= read -r line; do
+          free -m || true
+          echo "nasm: $(command -v nasm || echo missing)"
+          (tail -n 60 build.log 2>/dev/null || true) | while IFS= read -r line; do
             echo "::error::$line"
+          done
+          (grep -n -iE 'error(\[|:)|panic|killed|signal|not found|no space' build.log 2>/dev/null | tail -n 20 || true) | while IFS= read -r line; do
+            echo "::error::grep $line"
+          done
+          (sudo dmesg 2>/dev/null | tail -n 20 || true) | while IFS= read -r line; do
+            echo "::error::dmesg $line"
           done
 
       - name: 上传三端制品
