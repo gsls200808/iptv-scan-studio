@@ -188,6 +188,11 @@ jobs:
             echo "::error::dmesg $line"
           done
 
+      # Tauri 的 AppImage 打包器会把 linuxdeploy 工具留在 bundle 目录，避免误上传
+      - name: 清理 Linux 打包工具
+        if: runner.os == 'Linux'
+        run: find src-tauri/target/release/bundle -name 'linuxdeploy*' -delete
+
       - name: 上传三端制品
         uses: actions/upload-artifact@v4
         with:
