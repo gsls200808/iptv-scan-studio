@@ -377,11 +377,23 @@ onMounted(async () => {
   const un1 = await listen<ScanItem>("scan-item", (e) => {
     itemMap[e.payload.id] = e.payload;
   });
-  const un2 = await listen<Progress>("scan-progress", (e) => {
+  const un2 = await listen<Progress>("scan-progress", async (e) => {
     progress.value = e.payload;
     if (e.payload.phase === "done" || e.payload.phase === "stopped") {
+      const wasRecognizing = recogRunning.value;
       running.value = false;
       recogRunning.value = false;
+      if (wasRecognizing) {
+        // 重新识别会改变频道的识别状态与分类，清空选择并同步最新结果，
+        // 避免工具条按钮上的选中数量与列表脱节
+        selected.value = [];
+        try {
+          const latest = await api.getResults();
+          latest.forEach((it) => (itemMap[it.id] = it));
+        } catch {
+          /* 同步失败时保留现有列表 */
+        }
+      }
       refreshEnv();
     }
   });
