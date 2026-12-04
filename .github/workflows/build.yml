@@ -1,0 +1,124 @@
+name: build
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: build-${{ matrix.artifact }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            artifact: windows-x64
+          - os: ubuntu-22.04
+            artifact: linux-x64
+          - os: macos-latest
+            artifact: macos
+    steps:
+      - name: 检出源码（含 LFS 台标模型）
+        uses: actions/checkout@v4
+        with:
+          lfs: true
+          fetch-depth: 1
+
+      - name: 安装 Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - name: 安装 Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Rust 构建缓存
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+
+      - name: 安装 Linux 构建依赖
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev \
+            patchelf \
+            libxdo-dev \
+            libssl-dev
+
+      # OCR 模型不随源码分发，构建制品时下载并打包
+      - name: 下载 OCR 模型
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p models/ocr runtime
+          curl -fL --retry 3 --retry-delay 2 \
+            "https://huggingface.co/SWHL/RapidOCR/resolve/main/PP-OCRv4/ch_PP-OCRv4_det_infer.onnx" \
+            -o models/ocr/det.onnx
+          curl -fL --retry 3 --retry-delay 2 \
+            "https://huggingface.co/SWHL/RapidOCR/resolve/main/PP-OCRv4/ch_PP-OCRv4_rec_infer.onnx" \
+            -o models/ocr/rec.onnx
+          curl -fL --retry 3 --retry-delay 2 \
+            "https://raw.githubusercontent.com/PaddlePaddle/PaddleOCR/release/2.7/ppocr/utils/ppocr_keys_v1.txt" \
+            -o models/ocr/keys.txt
+          node -e "const fs=require('fs');const want=[['models/ocr/det.onnx',4000000],['models/ocr/rec.onnx',9000000],['models/ocr/keys.txt',20000]];for(const [p,min] of want){const s=fs.statSync(p).size;if(s<min)throw new Error(p+' 大小异常: '+s);console.log(p,s)}"
+
+      # ONNX Runtime 运行库同样不随源码分发，按平台下载
+      - name: 下载 ONNX Runtime（Windows）
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $v = "1.20.1"
+          Invoke-WebRequest -Uri "https://github.com/microsoft/onnxruntime/releases/download/v$v/onnxruntime-win-x64-$v.zip" -OutFile "$env:RUNNER_TEMP\ort.zip"
+          Expand-Archive "$env:RUNNER_TEMP\ort.zip" -DestinationPath "$env:RUNNER_TEMP\ort" -Force
+          Copy-Item "$env:RUNNER_TEMP\ort\onnxruntime-win-x64-$v\lib\onnxruntime.dll" "runtime\onnxruntime.dll" -Force
+          Get-Item "runtime\onnxruntime.dll" | Select-Object Name,Length
+
+      - name: 下载 ONNX Runtime（Linux）
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          v=1.20.1
+          curl -fL "https://github.com/microsoft/onnxruntime/releases/download/v$v/onnxruntime-linux-x64-$v.tgz" -o /tmp/ort.tgz
+          mkdir -p /tmp/ort
+          tar -xzf /tmp/ort.tgz -C /tmp/ort --strip-components=1
+          cp -L /tmp/ort/lib/libonnxruntime.so runtime/libonnxruntime.so
+          ls -lh runtime/libonnxruntime.so
+
+      - name: 下载 ONNX Runtime（macOS）
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          set -euo pipefail
+          v=1.20.1
+          if [ "$(uname -m)" = "arm64" ]; then pkg="onnxruntime-osx-arm64-$v.tgz"; else pkg="onnxruntime-osx-x86_64-$v.tgz"; fi
+          curl -fL "https://github.com/microsoft/onnxruntime/releases/download/v$v/$pkg" -o /tmp/ort.tgz
+          mkdir -p /tmp/ort
+          tar -xzf /tmp/ort.tgz -C /tmp/ort --strip-components=1
+          cp -L /tmp/ort/lib/libonnxruntime.dylib runtime/libonnxruntime.dylib
+          ls -lh runtime/libonnxruntime.dylib
+
+      - name: 安装前端依赖
+        run: npm ci
+
+      - name: 构建安装包
+        run: npm run tauri build
+
+      - name: 上传三端制品
+        uses: actions/upload-artifact@v4
+        with:
+          name: iptv-scan-studio-${{ matrix.artifact }}
+          path: src-tauri/target/release/bundle/**
+          if-no-files-found: error
+          compression-level: 0

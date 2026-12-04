@@ -1,0 +1,1356 @@
+<script setup lang="ts">
+import { computed, onMounted, onUnmounted, reactive, ref, watch } from "vue";
+import { listen } from "@tauri-apps/api/event";
+import { convertFileSrc } from "@tauri-apps/api/core";
+import { open, save } from "@tauri-apps/plugin-dialog";
+import { getCurrentWindow, LogicalSize } from "@tauri-apps/api/window";
+import * as api from "./api";
+import type { EnvInfo, Progress, ScanItem } from "./types";
+
+const env = ref<EnvInfo | null>(null);
+const mode = ref<"blind" | "playlist">("blind");
+const expressions = ref<string[]>(["http://39.134.52.153/PLTV/88888888/224/322122(5001-7999)/index.m3u8"]);
+const estimate = ref(0);
+const playlistSources = ref<string[]>([""]);
+const playlistTotal = ref(0);
+const playlistSample = ref<{ name: string; url: string }[]>([]);
+const playlistSourceCount = computed(
+  () => playlistSources.value.filter((s) => s.trim()).length,
+);
+const concurrency = ref(32);
+const timeoutMs = ref(8000);
+const maxUrls = ref(20000);
+const autoCapture = ref(true);
+const autoRecognize = ref(true);
+const useOcr = ref(true);
+const running = ref(false);
+const progress = ref<Progress | null>(null);
+const itemMap = reactive<Record<number, ScanItem>>({});
+const filter = ref("valid");
+const query = ref("");
+const preferOriginal = ref(false);
+const preview = ref<ScanItem | null>(null);
+const toast = ref("");
+let toastTimer: number | undefined;
+const unlisteners: Array<() => void> = [];
+
+const presets = [
+  { label: "辽宁移动 · 单播域名源", value: "http://hwottcdn.ln.chinamobile.com/PLTV/11/224/322122(5001-7999)/index.m3u8" },
+  { label: "辽宁移动 · 单播 IP 源", value: "http://39.134.52.153/PLTV/88888888/224/322122(5001-7999)/index.m3u8" },
+  { label: "辽宁联通 · 组播", value: "rtp://232.0.0.(1-255):1234" },
+  { label: "辽宁移动 · 组播", value: "rtp://232.11.0.(1-255):(20010-20240)" },
+  { label: "辽宁电信 · 组播", value: "rtp://239.33.(0-5).(1-255):(20000-24000)" },
+  { label: "湖南移动 · 组播", value: "rtp://239.1.1.(1-255):1025" },
+  { label: "湖南电信 · 组播 1234", value: "rtp://239.76.(245-248).(1-255):1234" },
+  { label: "湖南电信 · 组播 9000", value: "rtp://239.76.(252-255).(1-255):9000" },
+];
+
+const phaseText: Record<string, string> = {
+  validate: "校验直播源",
+  capture: "抓取画面",
+  recognize: "识别频道名",
+  done: "已完成",
+  stopped: "已停止",
+  error: "出错",
+};
+
+const percent = computed(() => {
+  const p = progress.value;
+  if (!p || p.total === 0) return 0;
+  return Math.min(100, Math.round((p.done / p.total) * 100));
+});
+
+const validCount = computed(
+  () => Object.values(itemMap).filter((i) => i.status === "valid").length,
+);
+const recognizedCount = computed(
+  () => Object.values(itemMap).filter((i) => i.recognized).length,
+);
+const unrecognizedCount = computed(
+  () =>
+    Object.values(itemMap).filter(
+      (i) => i.status === "valid" && !i.recognized && !i.manual_name,
+    ).length,
+);
+const correctedCount = computed(
+  () => Object.values(itemMap).filter((i) => i.corrected).length,
+);
+
+const list = computed(() => {
+  const q = query.value.trim().toLowerCase();
+  return Object.values(itemMap)
+    .filter((it) => {
+      if (filter.value === "valid" && it.status !== "valid") return false;
+      if (filter.value === "recognized" && !it.recognized) return false;
+      if (
+        filter.value === "unrecognized" &&
+        !(it.status === "valid" && !it.recognized && !it.manual_name)
+      )
+        return false;
+      if (filter.value === "corrected" && !it.corrected) return false;
+      if (!q) return true;
+      return (
+        it.name.toLowerCase().includes(q) ||
+        (it.manual_name ?? "").toLowerCase().includes(q) ||
+        it.url.toLowerCase().includes(q) ||
+        (it.recognized ?? "").toLowerCase().includes(q)
+      );
+    })
+    .sort((a, b) => a.id - b.id);
+});
+
+const selected = ref<number[]>([]);
+const recogRunning = ref(false);
+const editingId = ref<number | null>(null);
+const editName = ref("");
+
+const selectedCount = computed(() => selected.value.length);
+const allSelected = computed(
+  () => list.value.length > 0 && list.value.every((it) => selected.value.includes(it.id)),
+);
+
+function isSelected(id: number) {
+  return selected.value.includes(id);
+}
+
+function toggleSelect(id: number) {
+  const i = selected.value.indexOf(id);
+  if (i >= 0) selected.value.splice(i, 1);
+  else selected.value.push(id);
+}
+
+function toggleAll() {
+  if (allSelected.value) {
+    const visible = new Set(list.value.map((it) => it.id));
+    selected.value = selected.value.filter((id) => !visible.has(id));
+  } else {
+    selected.value = [...new Set([...selected.value, ...list.value.map((it) => it.id)])];
+  }
+}
+
+function displayName(it: ScanItem): string {
+  return it.manual_name || it.name || "未命名频道";
+}
+
+function showToast(msg: string) {
+  toast.value = msg;
+  if (toastTimer) window.clearTimeout(toastTimer);
+  toastTimer = window.setTimeout(() => (toast.value = ""), 3200);
+}
+
+async function refreshEnv() {
+  try {
+    env.value = await api.getEnvInfo();
+  } catch (e) {
+    showToast(String(e));
+  }
+}
+
+async function updateEstimate() {
+  const list = expressions.value.map((s) => s.trim()).filter(Boolean);
+  if (!list.length) {
+    estimate.value = 0;
+    return;
+  }
+  try {
+    const counts = await Promise.all(
+      list.map((e) => api.estimateExpression(e).catch(() => 0)),
+    );
+    estimate.value = counts.reduce((a, b) => a + b, 0);
+  } catch {
+    estimate.value = 0;
+  }
+}
+
+function addExpression() {
+  expressions.value.push("");
+}
+
+function removeExpression(i: number) {
+  if (expressions.value.length <= 1) {
+    expressions.value = [""];
+    return;
+  }
+  expressions.value.splice(i, 1);
+}
+
+function applyPreset(v: string) {
+  if (!v) return;
+  const empty = expressions.value.findIndex((s) => !s.trim());
+  if (empty >= 0) expressions.value[empty] = v;
+  else expressions.value.push(v);
+}
+
+watch(expressions, () => updateEstimate(), { deep: true });
+
+function addPlaylistSource() {
+  playlistSources.value.push("");
+}
+
+function removePlaylistSource(i: number) {
+  if (playlistSources.value.length <= 1) {
+    playlistSources.value = [""];
+  } else {
+    playlistSources.value.splice(i, 1);
+  }
+  playlistTotal.value = 0;
+  playlistSample.value = [];
+}
+
+async function pickPlaylist(i: number) {
+  const f = await open({
+    multiple: false,
+    filters: [{ name: "播放列表", extensions: ["m3u", "m3u8", "txt", "pls"] }],
+  });
+  if (typeof f === "string") {
+    playlistSources.value[i] = f;
+    await loadPreview();
+  }
+}
+
+async function loadPreview() {
+  const sources = playlistSources.value.map((s) => s.trim()).filter(Boolean);
+  if (!sources.length) return;
+  let total = 0;
+  const sample: { name: string; url: string }[] = [];
+  const errors: string[] = [];
+  for (const src of sources) {
+    try {
+      const p = await api.previewPlaylist(src);
+      total += p.total;
+      for (const s of p.sample) {
+        if (sample.length < 6) sample.push({ name: s.name, url: s.url });
+      }
+    } catch (e) {
+      errors.push(String(e));
+    }
+  }
+  playlistTotal.value = total;
+  playlistSample.value = sample;
+  if (errors.length) showToast(errors[0]);
+  else showToast(`已解析 ${total} 个频道（${sources.length} 个列表）`);
+}
+
+async function start() {
+  if (running.value || recogRunning.value) return;
+  const exprs = expressions.value.map((s) => s.trim()).filter(Boolean);
+  const sources = playlistSources.value.map((s) => s.trim()).filter(Boolean);
+  if (mode.value === "blind" && exprs.length === 0) {
+    showToast("请填写至少一个盲扫表达式");
+    return;
+  }
+  if (mode.value === "playlist" && sources.length === 0) {
+    showToast("请添加至少一个播放列表（本地文件或在线地址）");
+    return;
+  }
+  const req = {
+    mode: mode.value,
+    expressions: exprs,
+    playlist_sources: sources,
+    concurrency: concurrency.value,
+    timeout_ms: timeoutMs.value,
+    max_urls: maxUrls.value,
+    auto_capture: autoCapture.value,
+    auto_recognize: autoRecognize.value,
+    use_ocr: useOcr.value,
+  };
+  Object.keys(itemMap).forEach((k) => delete itemMap[Number(k)]);
+  selected.value = [];
+  progress.value = {
+    phase: "validate",
+    total: mode.value === "blind" ? estimate.value : playlistTotal.value,
+    done: 0,
+    valid: 0,
+    invalid: 0,
+    message: "正在启动…",
+  };
+  try {
+    await api.startScan(req);
+    running.value = true;
+  } catch (e) {
+    showToast(String(e));
+  }
+}
+
+async function stop() {
+  await api.stopScan();
+  showToast("正在停止…");
+}
+
+async function recognizeTargets(ids: number[]) {
+  if (!ids.length || recogRunning.value || running.value) return;
+  recogRunning.value = true;
+  progress.value = {
+    phase: "recognize",
+    total: ids.length,
+    done: 0,
+    valid: 0,
+    invalid: 0,
+    message: "正在准备重新识别…",
+  };
+  try {
+    await api.recognizeItems([...ids], true, useOcr.value);
+    showToast(`已开始重抓帧识别 ${ids.length} 个频道`);
+  } catch (e) {
+    recogRunning.value = false;
+    showToast(String(e));
+  }
+}
+
+function startEdit(it: ScanItem) {
+  editingId.value = it.id;
+  editName.value = it.manual_name || it.name;
+}
+
+function cancelEdit() {
+  editingId.value = null;
+  editName.value = "";
+}
+
+async function saveEdit(it: ScanItem) {
+  try {
+    const updated = await api.renameItem(it.id, editName.value);
+    itemMap[updated.id] = updated;
+    showToast(editName.value.trim() ? "频道名已更新" : "已恢复原频道名");
+    cancelEdit();
+  } catch (e) {
+    showToast(String(e));
+  }
+}
+
+async function exportM3u() {
+  const path = await save({
+    defaultPath: "iptv_checked.m3u",
+    filters: [{ name: "M3U", extensions: ["m3u"] }],
+  });
+  if (typeof path === "string") {
+    try {
+      const n = await api.exportPlaylist(path, true, !preferOriginal.value);
+      const modeText = preferOriginal.value ? "保留原名" : "优先识别名";
+      showToast(`已导出 ${n} 条（${modeText}）到 ${path}`);
+    } catch (e) {
+      showToast(String(e));
+    }
+  }
+}
+
+function thumb(it: ScanItem): string {
+  return it.screenshot ? convertFileSrc(it.screenshot) : "";
+}
+
+function statusText(s: string): string {
+  if (s === "valid") return "有效";
+  if (s === "invalid") return "无效";
+  if (s === "checking") return "校验中";
+  return "待处理";
+}
+
+function copyUrl(url: string) {
+  navigator.clipboard.writeText(url).then(
+    () => showToast("已复制地址"),
+    () => showToast("复制失败"),
+  );
+}
+
+function openPreview(it: ScanItem) {
+  if (it.screenshot) preview.value = it;
+}
+
+function onKey(e: KeyboardEvent) {
+  if (e.key === "Escape") preview.value = null;
+}
+
+onMounted(async () => {
+  try {
+    const width = Math.min(window.screen.availWidth - 16, 1440);
+    const height = Math.min(window.screen.availHeight - 48, 900);
+    if (width >= 700 && height >= 480) {
+      const win = getCurrentWindow();
+      await win.setSize(new LogicalSize(width, height));
+      await win.center();
+    }
+  } catch {
+    // 窗口尺寸调整失败时保持配置默认值
+  }
+  await refreshEnv();
+  await updateEstimate();
+  const un1 = await listen<ScanItem>("scan-item", (e) => {
+    itemMap[e.payload.id] = e.payload;
+  });
+  const un2 = await listen<Progress>("scan-progress", (e) => {
+    progress.value = e.payload;
+    if (e.payload.phase === "done" || e.payload.phase === "stopped") {
+      running.value = false;
+      recogRunning.value = false;
+      refreshEnv();
+    }
+  });
+  unlisteners.push(un1, un2);
+  window.addEventListener("keydown", onKey);
+  try {
+    const old = await api.getResults();
+    if (old.length) old.forEach((it) => (itemMap[it.id] = it));
+  } catch {
+    /* ignore */
+  }
+});
+
+onUnmounted(() => {
+  unlisteners.forEach((u) => u());
+  window.removeEventListener("keydown", onKey);
+});
+</script>
+
+<template>
+  <div class="app">
+    <header class="topbar">
+      <div class="brand">
+        <div class="logo">
+          <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8">
+            <rect x="2.5" y="4" width="19" height="13" rx="2.5" />
+            <path d="M8 21h8M12 17v4" stroke-linecap="round" />
+            <path d="M7 9.5l3 2.5-3 2.5" stroke-linecap="round" stroke-linejoin="round" />
+          </svg>
+        </div>
+        <div>
+          <h1>IPTV 直播源检验与盲扫</h1>
+          <p>盲扫 · 有效性校验 · 台标识别 · 频道纠错 · 自动截图</p>
+        </div>
+      </div>
+      <div class="chips">
+        <span class="chip" :class="env?.ffmpeg ? 'ok' : 'err'">
+          FFmpeg {{ env?.ffmpeg ? "就绪" : "缺失" }}
+        </span>
+        <span class="chip" :class="env?.model_ready ? 'ok' : 'err'">
+          模型 {{ env?.model_classes ?? 0 }} 类
+        </span>
+        <span class="chip" :class="env?.ocr_ready ? 'ok' : 'warn'">OCR {{ env?.ocr_ready ? "就绪" : "缺失" }}</span>
+        <span class="chip" :class="env?.ort_ready ? 'ok' : 'err'">ONNX Runtime</span>
+        <button class="ghost" @click="refreshEnv">刷新</button>
+      </div>
+    </header>
+
+    <main class="layout">
+      <section class="panel">
+        <div class="tabs">
+          <button :class="{ active: mode === 'blind' }" @click="mode = 'blind'">盲扫</button>
+          <button :class="{ active: mode === 'playlist' }" @click="mode = 'playlist'">导入播放列表</button>
+        </div>
+
+        <div v-if="mode === 'blind'" class="form">
+          <div class="field">
+            <span>盲扫表达式（可添加多个，展开后合并）</span>
+            <div v-for="(_, i) in expressions" :key="i" class="src-row">
+              <input
+                v-model="expressions[i]"
+                spellcheck="false"
+                placeholder="http://host/path/(1-999)/index.m3u8"
+              />
+              <button
+                class="ghost tiny"
+                :disabled="expressions.length <= 1"
+                @click="removeExpression(i)"
+              >
+                删除
+              </button>
+            </div>
+            <div class="src-actions">
+              <button class="ghost tiny" @click="addExpression">+ 添加表达式</button>
+            </div>
+          </div>
+          <div class="preset-row">
+            <select @change="applyPreset(($event.target as HTMLSelectElement).value)">
+              <option value="">选择常见运营商表达式…</option>
+              <option v-for="p in presets" :key="p.value" :value="p.value">{{ p.label }}</option>
+            </select>
+            <span class="hint">预计 {{ estimate.toLocaleString() }} 个地址</span>
+          </div>
+        </div>
+
+        <div v-else class="form">
+          <div class="field">
+            <span>播放列表（本地文件或在线地址，可添加多个）</span>
+            <div v-for="(_, i) in playlistSources" :key="i" class="src-row">
+              <input
+                v-model="playlistSources[i]"
+                placeholder="m3u/txt/pls 本地路径，或 http(s) 在线列表地址"
+              />
+              <button class="ghost tiny" @click="pickPlaylist(i)">选择文件</button>
+              <button
+                class="ghost tiny"
+                :disabled="playlistSources.length <= 1"
+                @click="removePlaylistSource(i)"
+              >
+                删除
+              </button>
+            </div>
+            <div class="src-actions">
+              <button class="ghost tiny" @click="addPlaylistSource">+ 添加列表</button>
+              <button class="ghost tiny" @click="loadPreview">解析全部</button>
+            </div>
+          </div>
+          <div v-if="playlistTotal" class="preview-box">
+            <p class="hint">
+              共 {{ playlistTotal }} 个频道（{{ playlistSourceCount }} 个列表，仅显示前 6 条）
+            </p>
+            <ul>
+              <li v-for="(s, i) in playlistSample" :key="i">
+                <span>{{ s.name }}</span>
+                <code>{{ s.url }}</code>
+              </li>
+            </ul>
+          </div>
+        </div>
+
+        <div class="options">
+          <label class="mini">
+            <span>并发</span>
+            <input v-model.number="concurrency" type="number" min="1" max="256" />
+          </label>
+          <label class="mini">
+            <span>超时 ms</span>
+            <input v-model.number="timeoutMs" type="number" min="500" max="60000" step="500" />
+          </label>
+          <label class="mini">
+            <span>最大数量</span>
+            <input v-model.number="maxUrls" type="number" min="1" max="200000" step="1000" />
+          </label>
+        </div>
+
+        <div class="toggles">
+          <label class="switch"><input v-model="autoCapture" type="checkbox" /><span>自动截图</span></label>
+          <label class="switch"><input v-model="autoRecognize" type="checkbox" /><span>模型识别频道名</span></label>
+          <label class="switch"><input v-model="useOcr" type="checkbox" /><span>OCR 辅助</span></label>
+        </div>
+
+        <div class="actions">
+          <button class="primary" :disabled="running || recogRunning" @click="start">
+            {{ running ? "任务进行中…" : recogRunning ? "重新识别中…" : "开始任务" }}
+          </button>
+          <button v-if="running || recogRunning" class="danger" @click="stop">停止</button>
+        </div>
+
+        <div v-if="progress" class="progress-card">
+          <div class="progress-head">
+            <strong>{{ phaseText[progress.phase] ?? progress.phase }}</strong>
+            <span>{{ progress.message }}</span>
+          </div>
+          <div class="bar"><i :style="{ width: percent + '%' }" /></div>
+          <div class="stats">
+            <span>进度 {{ progress.done.toLocaleString() }} / {{ progress.total.toLocaleString() }}</span>
+            <template v-if="progress.phase !== 'recognize'">
+              <span class="ok-text">有效 {{ progress.valid }}</span>
+              <span class="muted">无效 {{ progress.invalid }}</span>
+            </template>
+          </div>
+        </div>
+      </section>
+
+      <section class="results">
+        <div class="toolbar">
+          <div class="filters">
+            <button :class="{ active: filter === 'valid' }" @click="filter = 'valid'">有效 {{ validCount }}</button>
+            <button :class="{ active: filter === 'recognized' }" @click="filter = 'recognized'">
+              已识别 {{ recognizedCount }}
+            </button>
+            <button :class="{ active: filter === 'unrecognized' }" @click="filter = 'unrecognized'">
+              未识别 {{ unrecognizedCount }}
+            </button>
+            <button :class="{ active: filter === 'corrected' }" @click="filter = 'corrected'">
+              待纠错 {{ correctedCount }}
+            </button>
+            <button :class="{ active: filter === 'all' }" @click="filter = 'all'">全部</button>
+          </div>
+          <div class="tool-right">
+            <label class="select-all" title="全选当前列表">
+              <input type="checkbox" :checked="allSelected" @change="toggleAll" />
+              <span>全选</span>
+            </label>
+            <button
+              class="ghost"
+              :disabled="!selectedCount || recogRunning || running"
+              @click="recognizeTargets(selected)"
+            >
+              重抓帧识别{{ selectedCount ? ` (${selectedCount})` : "" }}
+            </button>
+            <input v-model="query" class="search" placeholder="搜索频道名 / 地址" />
+            <label
+              class="select-all"
+              title="勾选后导出优先使用播放列表原名；盲扫条目仍使用识别名，手动改名始终优先"
+            >
+              <input v-model="preferOriginal" type="checkbox" />
+              <span>保留原名</span>
+            </label>
+            <button class="ghost" @click="exportM3u">导出 M3U</button>
+          </div>
+        </div>
+
+        <div v-if="list.length === 0" class="empty">
+          <div class="empty-grid">
+            <div class="empty-card" @click="mode = 'blind'">
+              <div class="ico">B</div>
+              <h3>盲扫</h3>
+              <p>按运营商地址表达式批量生成并校验直播源，适合寻找可用单播/组播地址。</p>
+            </div>
+            <div class="empty-card" @click="mode = 'playlist'">
+              <div class="ico">M</div>
+              <h3>导入播放列表</h3>
+              <p>解析 m3u / txt / pls，逐条校验，并用台标模型纠正错误频道名。</p>
+            </div>
+          </div>
+          <p class="empty-tip">结果会实时出现在这里，自动显示截图画面对照台标。</p>
+        </div>
+
+        <div v-else class="cards">
+          <article v-for="it in list" :key="it.id" class="card">
+            <div class="shot" @click="openPreview(it)">
+              <img v-if="it.screenshot" :src="thumb(it)" alt="" loading="lazy" />
+              <div v-else class="no-shot">{{ it.frames.length ? "无画面" : "待抓帧" }}</div>
+              <span class="badge" :class="it.status">{{ statusText(it.status) }}</span>
+              <label class="pick" title="选择该频道" @click.stop>
+                <input type="checkbox" :checked="isSelected(it.id)" @change="toggleSelect(it.id)" />
+              </label>
+            </div>
+            <div class="card-body">
+              <div class="names">
+                <div v-if="editingId === it.id" class="name-edit">
+                  <input
+                    v-model="editName"
+                    placeholder="输入频道名，留空恢复原名称"
+                    @keydown.enter="saveEdit(it)"
+                    @keydown.esc="cancelEdit"
+                  />
+                  <button class="ghost tiny" @click="saveEdit(it)">保存</button>
+                  <button class="ghost tiny" @click="cancelEdit">取消</button>
+                </div>
+                <div v-else class="orig" :title="displayName(it)">
+                  {{ displayName(it) }}
+                  <span v-if="it.manual_name" class="manual-tag">手动</span>
+                </div>
+                <div class="rec">
+                  <template v-if="it.recognized">
+                    <span class="dot" />{{ it.recognized }}
+                    <em>{{ Math.round(it.confidence * 100) }}%</em>
+                  </template>
+                  <span v-else class="muted">{{ it.note || "未识别" }}</span>
+                </div>
+                <div v-if="it.corrected" class="correct">建议改为 “{{ it.corrected }}”</div>
+              </div>
+              <div class="meta">
+                <span class="url" :title="it.url">{{ it.url }}</span>
+                <div class="meta-row">
+                  <span v-if="it.latency_ms">{{ it.latency_ms }} ms</span>
+                  <span v-if="it.source">来源 {{ it.source }}</span>
+                </div>
+              </div>
+              <div class="card-actions">
+                <button class="ghost tiny" @click="copyUrl(it.url)">复制地址</button>
+                <button
+                  class="ghost tiny"
+                  :disabled="recogRunning || running"
+                  @click="recognizeTargets([it.id])"
+                >
+                  重抓帧识别
+                </button>
+                <button class="ghost tiny" @click="startEdit(it)">改名</button>
+                <button class="ghost tiny" :disabled="!it.screenshot" @click="openPreview(it)">放大</button>
+              </div>
+            </div>
+          </article>
+        </div>
+      </section>
+    </main>
+
+    <div v-if="preview" class="lightbox" @click.self="preview = null">
+      <div class="lightbox-inner">
+        <img :src="convertFileSrc(preview.screenshot!)" alt="" />
+        <div class="lightbox-bar">
+          <div>
+            <strong>{{ preview.manual_name || preview.recognized || preview.name }}</strong>
+            <span v-if="preview.recognized" class="muted"> · {{ Math.round(preview.confidence * 100) }}%</span>
+          </div>
+          <code>{{ preview.url }}</code>
+          <button class="ghost" @click="preview = null">关闭</button>
+        </div>
+      </div>
+    </div>
+
+    <div v-if="toast" class="toast">{{ toast }}</div>
+  </div>
+</template>
+
+<style scoped>
+.app {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.topbar {
+  display: flex;
+  flex-wrap: wrap;
+  row-gap: 8px;
+  align-items: center;
+  justify-content: space-between;
+  padding: 16px 22px;
+  border-bottom: 1px solid var(--line);
+  background: rgba(11, 15, 23, 0.75);
+  backdrop-filter: blur(12px);
+}
+.brand {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+}
+.brand h1 {
+  margin: 0;
+  font-size: 17px;
+  letter-spacing: 0.2px;
+}
+.brand p {
+  margin: 3px 0 0;
+  color: var(--muted);
+  font-size: 12px;
+}
+.logo {
+  width: 40px;
+  height: 40px;
+  display: grid;
+  place-items: center;
+  border-radius: 12px;
+  color: #cfe0ff;
+  background: linear-gradient(135deg, rgba(79, 140, 255, 0.3), rgba(124, 92, 255, 0.25));
+  border: 1px solid rgba(79, 140, 255, 0.35);
+}
+.chips {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+.chip {
+  font-size: 12px;
+  padding: 5px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  color: var(--muted);
+  background: var(--panel);
+}
+.chip.ok {
+  color: #a9f0cd;
+  border-color: rgba(53, 199, 138, 0.35);
+  background: rgba(53, 199, 138, 0.08);
+}
+.chip.warn {
+  color: #ffd591;
+  border-color: rgba(255, 176, 32, 0.3);
+  background: rgba(255, 176, 32, 0.08);
+}
+.chip.err {
+  color: #ffb5bd;
+  border-color: rgba(255, 93, 108, 0.35);
+  background: rgba(255, 93, 108, 0.08);
+}
+.layout {
+  flex: 1;
+  display: grid;
+  grid-template-columns: 400px 1fr;
+  gap: 18px;
+  padding: 18px 22px 22px;
+  min-height: 0;
+}
+.panel {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  overflow: auto;
+}
+.tabs {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+  background: var(--panel-2);
+  padding: 5px;
+  border-radius: 12px;
+}
+.tabs button {
+  border: 0;
+  background: transparent;
+  padding: 9px;
+  border-radius: 9px;
+  color: var(--muted);
+  font-weight: 600;
+}
+.tabs button.active {
+  background: linear-gradient(135deg, rgba(79, 140, 255, 0.25), rgba(124, 92, 255, 0.2));
+  color: var(--text);
+}
+.form {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.field span {
+  display: block;
+  font-size: 12px;
+  color: var(--muted);
+  margin-bottom: 6px;
+}
+textarea,
+input,
+select {
+  width: 100%;
+  background: #0d1420;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 10px 12px;
+  outline: none;
+  transition: border 0.15s ease;
+}
+textarea:focus,
+input:focus,
+select:focus {
+  border-color: rgba(79, 140, 255, 0.6);
+}
+textarea {
+  resize: vertical;
+  font-family: ui-monospace, "Cascadia Code", Consolas, monospace;
+  font-size: 12.5px;
+  line-height: 1.6;
+}
+.row {
+  display: flex;
+  gap: 8px;
+}
+.row input {
+  flex: 1;
+}
+.src-row {
+  display: flex;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+.src-row input {
+  flex: 1;
+  min-width: 0;
+}
+.src-row button {
+  flex: none;
+}
+.src-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.preset-row {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+}
+.preset-row select {
+  flex: 1;
+}
+.hint {
+  color: var(--muted);
+  font-size: 12px;
+  white-space: nowrap;
+}
+.preview-box {
+  background: #0d1420;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 10px 12px;
+  max-height: 170px;
+  overflow: auto;
+}
+.preview-box ul {
+  list-style: none;
+  margin: 8px 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.preview-box li {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 12px;
+}
+.preview-box code {
+  color: var(--muted);
+  font-size: 11px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.options {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 8px;
+}
+.mini span {
+  display: block;
+  font-size: 11px;
+  color: var(--muted);
+  margin-bottom: 4px;
+}
+.mini input {
+  padding: 8px 10px;
+}
+.toggles {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12px;
+  background: var(--panel-2);
+  border: 1px solid var(--line);
+  padding: 7px 10px;
+  border-radius: 9px;
+  color: var(--muted);
+}
+.switch input {
+  width: auto;
+  accent-color: var(--accent);
+}
+.actions {
+  display: flex;
+  gap: 10px;
+}
+.primary,
+.danger,
+.ghost {
+  border-radius: 10px;
+  border: 1px solid transparent;
+  padding: 10px 16px;
+  font-weight: 600;
+  transition: filter 0.15s ease, border 0.15s ease;
+}
+.primary {
+  flex: 1;
+  background: linear-gradient(135deg, var(--accent), var(--accent-2));
+  color: white;
+  box-shadow: 0 8px 20px rgba(79, 140, 255, 0.25);
+}
+.primary:disabled {
+  opacity: 0.6;
+  cursor: default;
+  box-shadow: none;
+}
+.danger {
+  background: rgba(255, 93, 108, 0.15);
+  border-color: rgba(255, 93, 108, 0.4);
+  color: #ffb9c0;
+}
+.ghost {
+  background: var(--panel-2);
+  border-color: var(--line);
+  color: var(--text);
+}
+.ghost:hover,
+.primary:hover:enabled {
+  filter: brightness(1.12);
+}
+.ghost.tiny {
+  padding: 6px 10px;
+  font-size: 12px;
+}
+.ghost:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+.progress-card {
+  background: var(--panel-2);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.progress-head {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.progress-head strong {
+  color: var(--text);
+}
+.bar {
+  height: 8px;
+  border-radius: 999px;
+  background: #0d1420;
+  overflow: hidden;
+}
+.bar i {
+  display: block;
+  height: 100%;
+  background: linear-gradient(90deg, var(--accent), var(--accent-2));
+  transition: width 0.25s ease;
+}
+.stats {
+  display: flex;
+  gap: 14px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.ok-text {
+  color: var(--ok);
+}
+.muted {
+  color: var(--muted);
+}
+.results {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  overflow: hidden;
+}
+.toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 14px;
+  border-bottom: 1px solid var(--line);
+  background: rgba(18, 24, 38, 0.6);
+  flex-wrap: wrap;
+}
+.filters {
+  display: flex;
+  gap: 6px;
+  background: var(--panel-2);
+  padding: 4px;
+  border-radius: 10px;
+}
+.filters button {
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  padding: 7px 11px;
+  border-radius: 8px;
+  font-size: 12px;
+  font-weight: 600;
+}
+.filters button.active {
+  background: rgba(79, 140, 255, 0.2);
+  color: var(--text);
+}
+.tool-right {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+.select-all {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+.select-all input {
+  width: auto;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+.search {
+  width: 220px;
+  padding: 8px 11px;
+  font-size: 12px;
+}
+.empty {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 18px;
+  padding: 30px;
+}
+.empty-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(220px, 280px));
+  gap: 16px;
+}
+.empty-card {
+  background: var(--panel-2);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  padding: 20px;
+  cursor: pointer;
+  transition: transform 0.15s ease, border 0.15s ease;
+}
+.empty-card:hover {
+  transform: translateY(-3px);
+  border-color: rgba(79, 140, 255, 0.45);
+}
+.empty-card .ico {
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
+  display: grid;
+  place-items: center;
+  font-weight: 800;
+  color: #cfe0ff;
+  background: linear-gradient(135deg, rgba(79, 140, 255, 0.35), rgba(124, 92, 255, 0.25));
+  margin-bottom: 12px;
+}
+.empty-card h3 {
+  margin: 0 0 6px;
+  font-size: 15px;
+}
+.empty-card p {
+  margin: 0;
+  color: var(--muted);
+  font-size: 12.5px;
+  line-height: 1.65;
+}
+.empty-tip {
+  color: var(--muted);
+  font-size: 12.5px;
+}
+.cards {
+  flex: 1;
+  overflow: auto;
+  padding: 14px;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(330px, 1fr));
+  gap: 12px;
+  align-content: start;
+}
+.card {
+  display: grid;
+  grid-template-columns: 150px 1fr;
+  background: var(--panel-2);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  overflow: hidden;
+  min-height: 128px;
+}
+.shot {
+  position: relative;
+  background: #0a101a;
+  cursor: pointer;
+  overflow: hidden;
+}
+.shot img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+.no-shot {
+  height: 100%;
+  display: grid;
+  place-items: center;
+  color: #4d5f7d;
+  font-size: 12px;
+}
+.badge {
+  position: absolute;
+  top: 7px;
+  left: 7px;
+  font-size: 10.5px;
+  padding: 3px 7px;
+  border-radius: 6px;
+  background: rgba(10, 16, 26, 0.75);
+  color: var(--muted);
+  border: 1px solid var(--line);
+}
+.badge.valid {
+  color: #a9f0cd;
+  border-color: rgba(53, 199, 138, 0.4);
+}
+.pick {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  background: rgba(10, 16, 26, 0.8);
+  border: 1px solid var(--line);
+}
+.pick input {
+  width: auto;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+.card-body {
+  padding: 11px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+.names {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.orig {
+  font-weight: 700;
+  font-size: 13.5px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.manual-tag {
+  margin-left: 6px;
+  font-size: 10px;
+  font-weight: 600;
+  color: #ffd591;
+  border: 1px solid rgba(255, 176, 32, 0.35);
+  background: rgba(255, 176, 32, 0.08);
+  padding: 1px 5px;
+  border-radius: 5px;
+  vertical-align: 1px;
+}
+.name-edit {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+.name-edit input {
+  flex: 1;
+  min-width: 0;
+  padding: 6px 9px;
+  font-size: 12.5px;
+}
+.name-edit button {
+  flex: none;
+}
+.rec {
+  font-size: 12px;
+  color: #bcd3ff;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.rec .dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--ok);
+  box-shadow: 0 0 8px rgba(53, 199, 138, 0.8);
+}
+.rec em {
+  font-style: normal;
+  color: var(--muted);
+  font-size: 11px;
+}
+.correct {
+  font-size: 11.5px;
+  color: #ffd591;
+  background: rgba(255, 176, 32, 0.08);
+  border: 1px dashed rgba(255, 176, 32, 0.35);
+  padding: 4px 7px;
+  border-radius: 7px;
+}
+.meta {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+.url {
+  font-size: 11px;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.meta-row {
+  display: flex;
+  gap: 10px;
+  font-size: 11px;
+  color: var(--muted);
+}
+.card-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: auto;
+}
+.lightbox {
+  position: fixed;
+  inset: 0;
+  background: rgba(4, 7, 12, 0.85);
+  backdrop-filter: blur(6px);
+  display: grid;
+  place-items: center;
+  z-index: 50;
+  padding: 30px;
+}
+.lightbox-inner {
+  max-width: 92vw;
+  max-height: 92vh;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.lightbox img {
+  max-width: 92vw;
+  max-height: 78vh;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.55);
+}
+.lightbox-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 10px 14px;
+}
+.lightbox-bar code {
+  color: var(--muted);
+  font-size: 11px;
+  max-width: 50vw;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.toast {
+  position: fixed;
+  bottom: 22px;
+  left: 50%;
+  transform: translateX(-50%);
+  background: #1b2740;
+  border: 1px solid var(--line);
+  color: var(--text);
+  padding: 10px 16px;
+  border-radius: 10px;
+  font-size: 12.5px;
+  box-shadow: 0 14px 30px rgba(0, 0, 0, 0.4);
+  z-index: 60;
+}
+</style>

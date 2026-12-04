@@ -1,0 +1,63 @@
+export interface TopK {
+  channel: string;
+  p: number;
+}
+
+export interface ScanItem {
+  id: number;
+  name: string;
+  manual_name: string | null;
+  url: string;
+  group: string;
+  status: string;
+  reason: string;
+  latency_ms: number;
+  screenshot: string | null;
+  frames: string[];
+  recognized: string | null;
+  confidence: number;
+  margin: number;
+  source: string;
+  corrected: string | null;
+  topk: TopK[];
+  note: string;
+}
+
+export interface Progress {
+  phase: string;
+  total: number;
+  done: number;
+  valid: number;
+  invalid: number;
+  message: string;
+}
+
+export interface EnvInfo {
+  ffmpeg: boolean;
+  ffmpeg_version: string;
+  model_ready: boolean;
+  model_classes: number;
+  model_created_at: string;
+  ocr_ready: boolean;
+  ort_ready: boolean;
+  models_dir: string;
+  screenshots_dir: string;
+  running: boolean;
+}
+
+export interface ScanRequest {
+  mode: "blind" | "playlist";
+  expressions: string[];
+  playlist_sources: string[];
+  concurrency?: number;
+  timeout_ms?: number;
+  max_urls?: number;
+  auto_capture?: boolean;
+  auto_recognize?: boolean;
+  use_ocr?: boolean;
+}
+
+export interface PlaylistPreview {
+  total: number;
+  sample: { name: string; url: string; group: string }[];
+}

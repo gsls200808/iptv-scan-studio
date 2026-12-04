@@ -1,0 +1,8 @@
+{
+  "bundle": {
+    "resources": {
+      "../models/": "models/",
+      "../runtime/libonnxruntime.dylib": "libonnxruntime.dylib"
+    }
+  }
+}

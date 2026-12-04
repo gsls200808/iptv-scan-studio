@@ -1,0 +1,14 @@
+# 依赖与构建产物
+node_modules/
+dist/
+src-tauri/target/
+src-tauri/gen/
+
+# 不随源码分发：CI 构建时从公开地址下载后打包进制品
+models/ocr/
+runtime/
+
+# 本地日志与系统文件
+*.log
+.DS_Store
+Thumbs.db

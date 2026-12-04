@@ -1,0 +1,5 @@
+#EXTM3U
+#EXTINF:-1 group-title="本地测试",本地合成流
+http://127.0.0.1:8099/test.m3u8
+#EXTINF:-1 group-title="本地测试",无效地址
+http://127.0.0.1:8099/nope.m3u8
