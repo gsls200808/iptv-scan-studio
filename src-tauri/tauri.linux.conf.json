@@ -1,5 +1,6 @@
 {
   "bundle": {
+    "targets": ["deb", "appimage"],
     "resources": {
       "../models/": "models/",
       "../runtime/libonnxruntime.so": "libonnxruntime.so"
