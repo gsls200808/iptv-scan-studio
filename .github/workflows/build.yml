@@ -120,8 +120,19 @@ jobs:
           python3 tools/fetch_ort.py --dest runtime || python tools/fetch_ort.py --dest runtime
           ls -lh runtime
 
+      - name: 释放 Linux 磁盘空间
+        if: runner.os == 'Linux'
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h /
+
       - name: 安装前端依赖
         run: npm ci
+
+      - name: 构建环境
+        shell: bash
+        run: |
+          echo "::notice::disk $(df -h . | tail -1) | mem $(free -m 2>/dev/null | sed -n 2p)"
 
       - name: 构建安装包（Windows）
         if: runner.os == 'Windows'
@@ -133,9 +144,20 @@ jobs:
       - name: 构建安装包（Unix）
         if: runner.os != 'Windows'
         shell: bash
+        env:
+          CARGO_BUILD_JOBS: 2
         run: |
           set -o pipefail
-          npm run tauri build 2>&1 | tee build.log
+          if npm run tauri build 2>&1 | tee build.log; then
+            echo "::notice::tauri build ok"
+          else
+            rc=$?
+            echo "::error::tauri build exit=$rc"
+            free -m 2>/dev/null || true
+            df -h . || true
+            sudo dmesg 2>/dev/null | tail -n 15 || true
+            exit $rc
+          fi
 
       # 把失败日志转成注解，便于在运行页面直接看到根因
       - name: 构建失败日志（Windows）
@@ -152,7 +174,7 @@ jobs:
         shell: bash
         run: |
           df -h . || true
-          (tail -n 20 build.log 2>/dev/null || true) | while IFS= read -r line; do
+          (tail -n 40 build.log 2>/dev/null || true) | while IFS= read -r line; do
             echo "::error::$line"
           done
 
