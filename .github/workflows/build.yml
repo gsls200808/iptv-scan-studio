@@ -10,8 +10,40 @@ permissions:
   contents: read
 
 jobs:
+  # 台标模型约 374MB，只拉取一次并缓存，三端构建通过 artifact 共享，
+  # 避免每个平台各消耗一次 LFS 流量（免费额度 1GB/月）
+  models:
+    name: prepare-logo-models
+    runs-on: ubuntu-22.04
+    steps:
+      - name: 检出源码
+        uses: actions/checkout@v4
+        with:
+          lfs: false
+          fetch-depth: 1
+
+      - name: 缓存台标模型
+        id: cache-logo
+        uses: actions/cache@v4
+        with:
+          path: models/logo
+          key: logo-models-v1
+
+      - name: 拉取 LFS 台标模型
+        if: steps.cache-logo.outputs.cache-hit != 'true'
+        run: git lfs install && git lfs pull --include="models/logo/*"
+
+      - name: 共享台标模型
+        uses: actions/upload-artifact@v4
+        with:
+          name: logo-models
+          path: models/logo
+          compression-level: 0
+          retention-days: 7
+
   build:
     name: build-${{ matrix.artifact }}
+    needs: models
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -24,11 +56,17 @@ jobs:
           - os: macos-latest
             artifact: macos
     steps:
-      - name: 检出源码（含 LFS 台标模型）
+      - name: 检出源码
         uses: actions/checkout@v4
         with:
-          lfs: true
+          lfs: false
           fetch-depth: 1
+
+      - name: 下载台标模型
+        uses: actions/download-artifact@v4
+        with:
+          name: logo-models
+          path: models/logo
 
       - name: 安装 Node
         uses: actions/setup-node@v4
