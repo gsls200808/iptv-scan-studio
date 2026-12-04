@@ -1,6 +1,4 @@
 mod commands;
-#[cfg(feature = "portable")]
-mod embedded;
 pub mod imageutil;
 pub mod infer;
 mod media;

@@ -6,10 +6,6 @@ authors = ["you"]
 edition = "2021"
 default-run = "iptv-scan-studio"
 
-[features]
-# 免安装单 exe：把模型与 ONNX Runtime 编进可执行文件
-portable = []
-
 [lib]
 name = "iptv_scan_studio_lib"
 crate-type = ["staticlib", "rlib"]

@@ -140,13 +140,18 @@ jobs:
         shell: pwsh
         run: |
           $ver = (Get-Content package.json -Raw | ConvertFrom-Json).version
-          npm run tauri build -- --no-bundle --features portable 2>&1 | Tee-Object -FilePath build.log
+          npm run tauri build -- --no-bundle 2>&1 | Tee-Object -FilePath build.log
           if ($LASTEXITCODE -ne 0) { throw "tauri build failed with exit code $LASTEXITCODE" }
           $rel = "src-tauri\target\release"
+          New-Item -ItemType Directory -Force -Path "$rel\models" | Out-Null
+          Copy-Item "models\*" "$rel\models" -Recurse -Force
+          Copy-Item "runtime\onnxruntime.dll" "$rel\onnxruntime.dll" -Force
           $out = "$rel\bundle\portable"
           New-Item -ItemType Directory -Force -Path $out | Out-Null
-          Copy-Item "$rel\iptv-scan-studio.exe" "$out\IPTV-Scan-Studio_${ver}_windows-x64-portable.exe" -Force
-          Get-Item "$out\*.exe" | Select-Object Name,Length
+          Compress-Archive -Path "$rel\iptv-scan-studio.exe", "$rel\onnxruntime.dll", "$rel\models" `
+            -DestinationPath "$out\IPTV-Scan-Studio_${ver}_windows-x64-portable.zip" `
+            -CompressionLevel Fastest -Force
+          Get-Item "$out\*.zip" | Select-Object Name,Length
 
       - name: 构建安装包（Unix）
         if: runner.os != 'Windows'
