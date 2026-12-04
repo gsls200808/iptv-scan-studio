@@ -111,41 +111,14 @@ jobs:
             -o models/ocr/keys.txt
           node -e "const fs=require('fs');const want=[['models/ocr/det.onnx',4000000],['models/ocr/rec.onnx',9000000],['models/ocr/keys.txt',20000]];for(const [p,min] of want){const s=fs.statSync(p).size;if(s<min)throw new Error(p+' 大小异常: '+s);console.log(p,s)}"
 
-      # ONNX Runtime 运行库同样不随源码分发，按平台下载
-      - name: 下载 ONNX Runtime（Windows）
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          $v = "1.20.1"
-          Invoke-WebRequest -Uri "https://github.com/microsoft/onnxruntime/releases/download/v$v/onnxruntime-win-x64-$v.zip" -OutFile "$env:RUNNER_TEMP\ort.zip"
-          Expand-Archive "$env:RUNNER_TEMP\ort.zip" -DestinationPath "$env:RUNNER_TEMP\ort" -Force
-          Copy-Item "$env:RUNNER_TEMP\ort\onnxruntime-win-x64-$v\lib\onnxruntime.dll" "runtime\onnxruntime.dll" -Force
-          Get-Item "runtime\onnxruntime.dll" | Select-Object Name,Length
-
-      - name: 下载 ONNX Runtime（Linux）
-        if: runner.os == 'Linux'
+      # ONNX Runtime 运行库同样不随源码分发；GitHub 上的 microsoft/onnxruntime
+      # Release 资产已不可用，改从 PyPI 官方 wheel 提取对应平台的动态库
+      - name: 准备 ONNX Runtime
         shell: bash
         run: |
           set -euo pipefail
-          v=1.20.1
-          curl -fL "https://github.com/microsoft/onnxruntime/releases/download/v$v/onnxruntime-linux-x64-$v.tgz" -o /tmp/ort.tgz
-          mkdir -p /tmp/ort
-          tar -xzf /tmp/ort.tgz -C /tmp/ort --strip-components=1
-          cp -L /tmp/ort/lib/libonnxruntime.so runtime/libonnxruntime.so
-          ls -lh runtime/libonnxruntime.so
-
-      - name: 下载 ONNX Runtime（macOS）
-        if: runner.os == 'macOS'
-        shell: bash
-        run: |
-          set -euo pipefail
-          v=1.20.1
-          if [ "$(uname -m)" = "arm64" ]; then pkg="onnxruntime-osx-arm64-$v.tgz"; else pkg="onnxruntime-osx-x86_64-$v.tgz"; fi
-          curl -fL "https://github.com/microsoft/onnxruntime/releases/download/v$v/$pkg" -o /tmp/ort.tgz
-          mkdir -p /tmp/ort
-          tar -xzf /tmp/ort.tgz -C /tmp/ort --strip-components=1
-          cp -L /tmp/ort/lib/libonnxruntime.dylib runtime/libonnxruntime.dylib
-          ls -lh runtime/libonnxruntime.dylib
+          python3 tools/fetch_ort.py --dest runtime || python tools/fetch_ort.py --dest runtime
+          ls -lh runtime
 
       - name: 安装前端依赖
         run: npm ci
