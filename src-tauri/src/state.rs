@@ -107,15 +107,37 @@ impl AppPaths {
             .unwrap_or_else(|| PathBuf::from("."));
         let res_dir = app.path().resource_dir().ok();
 
-        let models = first_existing(&[
-            exe_dir.join("models"),
-            res_dir.clone().unwrap_or_default().join("models"),
-            dev_root.join("models"),
-        ])
-        .unwrap_or_else(|| dev_root.join("models"));
+        // 免安装单 exe：首次运行把内置模型与运行库释放到本地数据目录
+        let embedded = {
+            #[cfg(feature = "portable")]
+            {
+                app.path()
+                    .app_local_data_dir()
+                    .ok()
+                    .and_then(|d| crate::embedded::ensure_extracted(&d))
+            }
+            #[cfg(not(feature = "portable"))]
+            {
+                None
+            }
+        };
+
+        let mut model_cands: Vec<PathBuf> = Vec::new();
+        if let Some(root) = &embedded {
+            model_cands.push(root.join("models"));
+        }
+        model_cands.push(exe_dir.join("models"));
+        model_cands.push(res_dir.clone().unwrap_or_default().join("models"));
+        model_cands.push(dev_root.join("models"));
+        let models = first_existing(&model_cands).unwrap_or_else(|| dev_root.join("models"));
         let ocr = models.join("ocr");
         // 各平台 ONNX Runtime 库名不同，依次在程序目录、资源目录和开发目录中查找
         let mut ort_cands: Vec<PathBuf> = Vec::new();
+        if let Some(root) = &embedded {
+            for name in ORT_NAMES {
+                ort_cands.push(root.join(name));
+            }
+        }
         for name in ORT_NAMES {
             ort_cands.push(exe_dir.join(name));
             if let Some(res) = &res_dir {

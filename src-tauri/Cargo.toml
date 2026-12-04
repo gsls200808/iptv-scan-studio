@@ -1,10 +1,14 @@
 [package]
 name = "iptv-scan-studio"
-version = "0.1.8"
+version = "0.1.9"
 description = "IPTV 直播源盲扫、有效性检验与台标识别"
 authors = ["you"]
 edition = "2021"
 default-run = "iptv-scan-studio"
+
+[features]
+# 免安装单 exe：把模型与 ONNX Runtime 编进可执行文件
+portable = []
 
 [lib]
 name = "iptv_scan_studio_lib"
