@@ -341,10 +341,12 @@ async fn run_scan(
             }
             Ok((id, Err(e))) => {
                 invalid += 1;
-                update_item(&scan, id, |it| {
+                if let Some(item) = update_item(&scan, id, |it| {
                     it.status = "invalid".to_string();
                     it.reason = e;
-                });
+                }) {
+                    let _ = app.emit(EV_ITEM, &item);
+                }
             }
             Err(_) => {
                 invalid += 1;
@@ -397,9 +399,11 @@ async fn run_scan(
                         }
                     }
                     Err(e) => {
-                        update_item(&scan, id, |it| {
+                        if let Some(item) = update_item(&scan, id, |it| {
                             it.note = format!("截图失败: {e}");
-                        });
+                        }) {
+                            let _ = app.emit(EV_ITEM, &item);
+                        }
                     }
                 }
             }

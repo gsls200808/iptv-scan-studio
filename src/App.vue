@@ -712,7 +712,9 @@ onUnmounted(() => {
                 <span v-if="it.recognized" class="rec">
                   <i class="dot" />{{ it.recognized }}<em>{{ Math.round(it.confidence * 100) }}%</em>
                 </span>
-                <span v-else class="muted">{{ it.note || "未识别" }}</span>
+                <span v-else class="muted">{{
+                  it.status === "invalid" ? it.reason || "无效" : it.note || "未识别"
+                }}</span>
                 <span v-if="it.corrected" class="correct">建议改为 “{{ it.corrected }}”</span>
               </div>
             </div>
