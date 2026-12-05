@@ -175,9 +175,62 @@ iptv-scan-studio/
     └── export_models.py    # 训练包 → ONNX 导出脚本
 ```
 
+## 运行依赖 ffmpeg
+
+抓帧截图与频道名识别依赖 ffmpeg（程序通过命令行调用，不随包分发）：
+
+- 自动截图：有效源抓 3 帧生成缩略图
+- 放大预览、重抓帧识别：重新抓帧后再跑台标/OCR 模型
+- rtp / udp / rtsp / rtmp 等非 HTTP 源的画面抓取
+
+未安装或不在 PATH 时，可用性校验、播放列表解析、导出、手动改名等功能仍可正常使用，
+但抓帧会失败并在结果行显示「截图失败: ...」，识别环节无法产出频道名。顶部环境信息会显示 ffmpeg 是否可用及版本。
+
+也可通过环境变量 `IPTV_FFMPEG` 指定 ffmpeg 可执行文件的完整路径，优先级高于 PATH。
+
+### Windows 下载安装 ffmpeg
+
+下载 [BtbN/FFmpeg-Builds](https://github.com/BtbN/FFmpeg-Builds/releases) 中 `*-win64-gpl.zip`，解压后把 `bin` 目录加入 PATH：
+
+```powershell
+$env:Path="C:\ffmpeg\bin;"+$env:Path
+```
+
+### Linux 安装 ffmpeg
+
+Ubuntu / Debian 系列：
+
+```bash
+sudo apt update
+sudo apt install ffmpeg
+```
+
+CentOS / RHEL 系列：
+
+```bash
+sudo dnf install epel-release
+sudo dnf install ffmpeg ffmpeg-devel
+```
+
+### macOS 安装 ffmpeg
+
+Homebrew 安装：
+
+```bash
+brew update
+brew upgrade
+brew install ffmpeg
+```
+
+### 验证
+
+```bash
+ffmpeg -version
+```
+
 ## 构建与运行
 
-环境要求：Node.js 18+、Rust stable（本机为 `x86_64-pc-windows-gnu`）、ffmpeg 在 PATH 中、WebView2 运行时。
+环境要求：Node.js 18+、Rust stable（本机为 `x86_64-pc-windows-gnu`）、ffmpeg 在 PATH 中（见上节）、WebView2 运行时。
 
 ```powershell
 # 安装前端依赖
