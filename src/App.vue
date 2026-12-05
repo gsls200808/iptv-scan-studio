@@ -307,10 +307,15 @@ function cancelEdit() {
   editName.value = "";
 }
 
+async function applyRename(id: number, value: string) {
+  const updated = await api.renameItem(id, value);
+  itemMap[updated.id] = updated;
+  return updated;
+}
+
 async function saveEdit(it: ScanItem) {
   try {
-    const updated = await api.renameItem(it.id, editName.value);
-    itemMap[updated.id] = updated;
+    await applyRename(it.id, editName.value);
     showToast(editName.value.trim() ? "频道名已更新" : "已恢复原频道名");
     cancelEdit();
   } catch (e) {
@@ -367,11 +372,15 @@ const canNext = computed(
 function stepPreview(delta: number) {
   if (!preview.value) return;
   const target = list.value[previewIndex.value + delta];
-  if (target) preview.value = target;
+  if (target) {
+    cancelPreviewEdit();
+    preview.value = target;
+  }
 }
 
 async function closePreview() {
   const id = preview.value?.id;
+  cancelPreviewEdit();
   preview.value = null;
   if (id == null) return;
   await nextTick();
@@ -380,11 +389,31 @@ async function closePreview() {
     ?.scrollIntoView({ block: "center", behavior: "smooth" });
 }
 
-function editFromPreview() {
+const previewEditing = ref(false);
+const previewDraft = ref("");
+const previewInput = ref<HTMLInputElement | null>(null);
+
+function startPreviewEdit() {
   if (!preview.value) return;
-  const it = preview.value;
-  void closePreview();
-  startEdit(it);
+  previewDraft.value = preview.value.manual_name || preview.value.name;
+  previewEditing.value = true;
+  nextTick(() => previewInput.value?.focus());
+}
+
+function cancelPreviewEdit() {
+  previewEditing.value = false;
+  previewDraft.value = "";
+}
+
+async function savePreviewEdit() {
+  if (!preview.value) return;
+  try {
+    preview.value = await applyRename(preview.value.id, previewDraft.value);
+    showToast(previewDraft.value.trim() ? "频道名已更新" : "已恢复原频道名");
+    cancelPreviewEdit();
+  } catch (e) {
+    showToast(String(e));
+  }
 }
 
 function onKey(e: KeyboardEvent) {
@@ -709,12 +738,23 @@ onUnmounted(() => {
         <img v-if="preview.screenshot" :src="convertFileSrc(preview.screenshot!)" alt="" />
         <div v-else class="lightbox-empty">该频道暂无抓帧</div>
         <div class="lightbox-bar">
-          <div>
+          <div v-if="previewEditing" class="name-edit">
+            <input
+              ref="previewInput"
+              v-model="previewDraft"
+              placeholder="输入频道名，留空恢复原名称"
+              @keydown.enter="savePreviewEdit"
+              @keydown.esc="cancelPreviewEdit"
+            />
+            <button class="ghost tiny" @click="savePreviewEdit">保存</button>
+            <button class="ghost tiny" @click="cancelPreviewEdit">取消</button>
+          </div>
+          <div v-else>
             <strong>{{ displayName(preview) }}</strong>
             <span v-if="preview.recognized" class="muted"> · {{ Math.round(preview.confidence * 100) }}%</span>
           </div>
           <code>{{ preview.url }}</code>
-          <button class="ghost" @click="editFromPreview">改名</button>
+          <button v-if="!previewEditing" class="ghost" @click="startPreviewEdit">改名</button>
           <button class="ghost" @click="closePreview">关闭</button>
         </div>
         <div class="lightbox-nav">
@@ -1404,6 +1444,10 @@ textarea {
   border: 1px solid var(--line);
   border-radius: 12px;
   padding: 10px 14px;
+}
+.lightbox-bar .name-edit {
+  flex: 1;
+  min-width: 240px;
 }
 .lightbox-bar code {
   color: var(--muted);
