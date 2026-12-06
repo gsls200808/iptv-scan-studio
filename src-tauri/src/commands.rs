@@ -806,3 +806,21 @@ pub fn export_playlist(
     std::fs::write(&path, out).map_err(|e| format!("写入文件失败: {e}"))?;
     Ok(count)
 }
+
+/// 搜索局域网内的 DLNA 播放设备（MediaRenderer）。
+#[tauri::command]
+pub async fn dlna_discover(timeout_ms: Option<u64>) -> Result<Vec<crate::dlna::DlnaDevice>, String> {
+    let timeout = Duration::from_millis(timeout_ms.unwrap_or(2500).clamp(500, 8000));
+    Ok(crate::dlna::discover(timeout).await)
+}
+
+/// 推流到指定设备。mode 为 direct（直推源地址）或 relay（本地中转）。
+#[tauri::command]
+pub async fn dlna_push(
+    url: String,
+    mode: String,
+    device: crate::dlna::DlnaDevice,
+    title: String,
+) -> Result<crate::dlna::PushResult, String> {
+    crate::dlna::push(&url, &mode, &device, &title).await
+}

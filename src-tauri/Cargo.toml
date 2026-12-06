@@ -1,6 +1,6 @@
 [package]
 name = "iptv-scan-studio"
-version = "0.1.20"
+version = "0.1.21"
 description = "IPTV 直播源盲扫、有效性检验与台标识别"
 authors = ["you"]
 edition = "2021"
@@ -27,6 +27,7 @@ encoding_rs = "0.8"
 anyhow = "1"
 ort = { version = "2.0.0-rc.15", default-features = false, features = ["std", "load-dynamic"] }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "bmp", "gif"] }
+if-addrs = "0.13"
 
 [profile.release]
 lto = true

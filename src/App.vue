@@ -5,7 +5,7 @@ import { convertFileSrc } from "@tauri-apps/api/core";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import { getCurrentWindow, LogicalSize } from "@tauri-apps/api/window";
 import * as api from "./api";
-import type { EnvInfo, Progress, ScanItem } from "./types";
+import type { DlnaDevice, EnvInfo, Progress, ScanItem } from "./types";
 
 const env = ref<EnvInfo | null>(null);
 const mode = ref<"blind" | "playlist">("blind");
@@ -731,8 +731,76 @@ async function savePreviewEdit() {
   }
 }
 
+const castOpen = ref(false);
+const castItem = ref<ScanItem | null>(null);
+const castMode = ref<"direct" | "relay">("direct");
+const castDevices = ref<DlnaDevice[]>([]);
+const castLoading = ref(false);
+const castPushing = ref("");
+const castError = ref("");
+const castPlayUrl = ref("");
+
+function openCast(it: ScanItem) {
+  castItem.value = it;
+  castOpen.value = true;
+  castDevices.value = [];
+  castError.value = "";
+  castPlayUrl.value = "";
+  void discoverCast();
+}
+
+function closeCast() {
+  if (castPushing.value) return;
+  castOpen.value = false;
+  castItem.value = null;
+  castDevices.value = [];
+}
+
+async function discoverCast() {
+  if (castLoading.value) return;
+  castLoading.value = true;
+  castError.value = "";
+  castDevices.value = [];
+  try {
+    castDevices.value = await api.dlnaDiscover(2500);
+    if (!castDevices.value.length) {
+      castError.value = "未发现 DLNA 设备，请确认电视与本机在同一局域网并已开启投屏";
+    }
+  } catch (e) {
+    castError.value = String(e);
+  } finally {
+    castLoading.value = false;
+  }
+}
+
+async function pushTo(device: DlnaDevice) {
+  if (!castItem.value || castPushing.value) return;
+  castPushing.value = device.location;
+  castError.value = "";
+  castPlayUrl.value = "";
+  try {
+    const r = await api.dlnaPush(
+      castItem.value.url,
+      castMode.value,
+      device,
+      displayName(castItem.value),
+    );
+    castPlayUrl.value = r.play_url;
+    showToast(`已推送到 ${device.name}`);
+  } catch (e) {
+    castError.value = String(e);
+  } finally {
+    castPushing.value = "";
+  }
+}
+
 function onKey(e: KeyboardEvent) {
-  if (e.key === "Escape") preview.value = null;
+  if (e.key !== "Escape") return;
+  if (castOpen.value) {
+    closeCast();
+    return;
+  }
+  preview.value = null;
 }
 
 onMounted(async () => {
@@ -1095,7 +1163,11 @@ onUnmounted(() => {
                 重抓帧识别
               </button>
               <button class="ghost tiny" @click="startEdit(it)">改名</button>
-              <button class="ghost tiny" :disabled="!it.screenshot" @click="openPreview(it)">放大</button>
+              <button
+                class="ghost tiny"
+                :disabled="it.status !== 'valid'"
+                @click="openCast(it)"
+              >推流到 TV</button>
             </div>
           </div>
         </div>
@@ -1130,6 +1202,64 @@ onUnmounted(() => {
           <button class="ghost" :disabled="!canPrev" @click="stepPreview(-1)">← 上一频道</button>
           <span class="lightbox-pos">{{ previewIndex + 1 }} / {{ list.length }}</span>
           <button class="ghost" :disabled="!canNext" @click="stepPreview(1)">下一频道 →</button>
+        </div>
+      </div>
+    </div>
+
+    <div v-if="castOpen" class="cast-mask" @click.self="closeCast">
+      <div class="cast-panel">
+        <header class="cast-head">
+          <strong>推流到电视</strong>
+          <button class="ghost tiny" @click="closeCast">关闭</button>
+        </header>
+        <div v-if="castItem" class="cast-target">
+          <div class="cast-target-name">{{ displayName(castItem) }}</div>
+          <code :title="castItem.url">{{ castItem.url }}</code>
+        </div>
+        <div class="cast-modes">
+          <button
+            class="cast-mode"
+            :class="{ active: castMode === 'direct' }"
+            @click="castMode = 'direct'"
+          >
+            <b>直推模式</b>
+            <span>把源地址原样交给电视，本机不转发；要求电视能直接访问该地址</span>
+          </button>
+          <button
+            class="cast-mode"
+            :class="{ active: castMode === 'relay' }"
+            @click="castMode = 'relay'"
+          >
+            <b>中转模式</b>
+            <span>由本机代理转发并补齐 UA、改写 HLS 切片；电视只需能访问本机</span>
+          </button>
+        </div>
+        <div class="cast-devices">
+          <div class="cast-devices-head">
+            <span>电视设备{{ castDevices.length ? `（${castDevices.length}）` : "" }}</span>
+            <button class="ghost tiny" :disabled="castLoading" @click="discoverCast">
+              {{ castLoading ? "搜索中…" : "重新搜索" }}
+            </button>
+          </div>
+          <div v-if="castLoading" class="cast-tip">正在搜索局域网内的 DLNA 设备…</div>
+          <div v-else-if="!castDevices.length" class="cast-tip">
+            {{ castError || "未发现设备" }}
+          </div>
+          <button
+            v-for="d in castDevices"
+            :key="d.location"
+            class="cast-device"
+            :disabled="!!castPushing"
+            @click="pushTo(d)"
+          >
+            <span class="cast-device-name">{{ d.name }}</span>
+            <span class="cast-device-ip">{{ d.ip }}</span>
+            <span class="cast-device-state">{{ castPushing === d.location ? "推送中…" : "推送" }}</span>
+          </button>
+          <div v-if="castError && castDevices.length" class="cast-tip err">{{ castError }}</div>
+          <div v-if="castPlayUrl" class="cast-tip ok">
+            已推送：<code>{{ castPlayUrl }}</code>
+          </div>
         </div>
       </div>
     </div>
@@ -1927,6 +2057,140 @@ textarea {
   text-align: center;
   font-size: 12px;
   color: var(--muted);
+}
+.cast-mask {
+  position: fixed;
+  inset: 0;
+  background: rgba(4, 7, 12, 0.82);
+  backdrop-filter: blur(6px);
+  display: grid;
+  place-items: center;
+  z-index: 55;
+  padding: 24px;
+}
+.cast-panel {
+  width: min(560px, 92vw);
+  max-height: 82vh;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 16px 18px 18px;
+  border-radius: 14px;
+  border: 1px solid var(--line);
+  background: var(--panel);
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.55);
+}
+.cast-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.cast-target {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: #0a101a;
+}
+.cast-target-name {
+  font-size: 13px;
+}
+.cast-target code {
+  font-size: 11px;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.cast-modes {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+.cast-mode {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  text-align: left;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: #0a101a;
+  color: var(--text);
+  cursor: pointer;
+}
+.cast-mode b {
+  font-size: 13px;
+}
+.cast-mode span {
+  font-size: 11px;
+  color: var(--muted);
+  line-height: 1.5;
+}
+.cast-mode.active {
+  border-color: rgba(79, 140, 255, 0.55);
+  background: rgba(79, 140, 255, 0.1);
+}
+.cast-devices {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.cast-devices-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12px;
+  color: var(--muted);
+}
+.cast-device {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: #0a101a;
+  color: var(--text);
+  cursor: pointer;
+}
+.cast-device:hover:not(:disabled) {
+  border-color: rgba(79, 140, 255, 0.5);
+}
+.cast-device:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+.cast-device-name {
+  flex: 1;
+  text-align: left;
+  font-size: 13px;
+}
+.cast-device-ip {
+  font-size: 11px;
+  color: var(--muted);
+}
+.cast-device-state {
+  font-size: 11px;
+  color: #8fb8ff;
+}
+.cast-tip {
+  font-size: 12px;
+  color: var(--muted);
+  padding: 4px 2px;
+  word-break: break-all;
+}
+.cast-tip.err {
+  color: #ffb5bd;
+}
+.cast-tip.ok {
+  color: #a9f0cd;
+}
+.cast-tip code {
+  font-size: 11px;
 }
 .toast {
   position: fixed;

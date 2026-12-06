@@ -1,4 +1,5 @@
 mod commands;
+mod dlna;
 pub mod imageutil;
 pub mod infer;
 mod media;
@@ -31,6 +32,8 @@ pub fn run() {
             commands::export_playlist,
             commands::rename_item,
             commands::recognize_items,
+            commands::dlna_discover,
+            commands::dlna_push,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

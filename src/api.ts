@@ -1,5 +1,12 @@
 import { invoke } from "@tauri-apps/api/core";
-import type { EnvInfo, PlaylistPreview, ScanItem, ScanRequest } from "./types";
+import type {
+  DlnaDevice,
+  DlnaPushResult,
+  EnvInfo,
+  PlaylistPreview,
+  ScanItem,
+  ScanRequest,
+} from "./types";
 
 export const getEnvInfo = () => invoke<EnvInfo>("get_env_info");
 
@@ -27,3 +34,13 @@ export const recognizeItems = (ids: number[], recapture: boolean, useOcr: boolea
 
 export const renameItem = (id: number, name: string) =>
   invoke<ScanItem>("rename_item", { id, name });
+
+export const dlnaDiscover = (timeoutMs?: number) =>
+  invoke<DlnaDevice[]>("dlna_discover", { timeoutMs });
+
+export const dlnaPush = (
+  url: string,
+  mode: "direct" | "relay",
+  device: DlnaDevice,
+  title: string,
+) => invoke<DlnaPushResult>("dlna_push", { url, mode, device, title });

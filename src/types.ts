@@ -64,3 +64,15 @@ export interface PlaylistPreview {
   total: number;
   sample: { name: string; url: string; group: string }[];
 }
+
+export interface DlnaDevice {
+  name: string;
+  ip: string;
+  location: string;
+  control_url: string;
+}
+
+export interface DlnaPushResult {
+  mode: string;
+  play_url: string;
+}
