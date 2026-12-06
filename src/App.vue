@@ -42,15 +42,260 @@ const toast = ref("");
 let toastTimer: number | undefined;
 const unlisteners: Array<() => void> = [];
 
-const presets = [
-  { label: "辽宁移动 · 单播域名源", value: "http://hwottcdn.ln.chinamobile.com/PLTV/11/224/322122(5001-7999)/index.m3u8" },
-  { label: "辽宁移动 · 单播 IP 源", value: "http://39.134.52.153/PLTV/88888888/224/322122(5001-7999)/index.m3u8" },
-  { label: "辽宁联通 · 组播", value: "rtp://232.0.0.(1-255):1234" },
-  { label: "辽宁移动 · 组播", value: "rtp://232.11.0.(1-255):(20010-20240)" },
-  { label: "辽宁电信 · 组播", value: "rtp://239.33.(0-5).(1-255):(20000-24000)" },
-  { label: "湖南移动 · 组播", value: "rtp://239.1.1.(1-255):1025" },
-  { label: "湖南电信 · 组播 1234", value: "rtp://239.76.(245-248).(1-255):1234" },
-  { label: "湖南电信 · 组播 9000", value: "rtp://239.76.(252-255).(1-255):9000" },
+type PresetSegment = { label: string; value: string };
+// value 直接可扫；segments 表示需要再选一段具体区间
+type PresetSource = { label: string; value?: string; segments?: PresetSegment[] };
+type ProvincePreset = { label: string; sources: PresetSource[] };
+
+// 辽宁电信 327 个频道分布在 239.33.0-5.1-240 与端口 20030-24580 上，
+// 单条表达式上限 2 万，按「第 3 段 + 端口段」拆成 336 条以完整覆盖。
+function buildLiaoningTelecom(): PresetSegment[] {
+  const items: PresetSegment[] = [];
+  const span = 82;
+  for (const seg of [0, 1, 2, 3, 4, 5]) {
+    for (let start = 20030; start <= 24580; start += span) {
+      const end = Math.min(start + span - 1, 24580);
+      items.push({
+        label: `239.33.${seg}.x · 端口 ${start}-${end}`,
+        value: `rtp://239.33.${seg}.(1-240):(${start}-${end})`,
+      });
+    }
+  }
+  return items;
+}
+
+const presets: ProvincePreset[] = [
+  {
+    label: "北京",
+    sources: [
+      {
+        label: "北京移动 · 单播 PLTV",
+        value:
+          "http://221.179.217.9//otttv.bj.chinamobile.com/PLTV/88888888/224/3221226(000-999)/1.m3u8",
+      },
+    ],
+  },
+  {
+    label: "天津",
+    sources: [
+      { label: "天津电信 · 组播", value: "rtp://239.5.(0-1).(1-169):5000" },
+      { label: "天津联通 · 组播", value: "rtp://225.1.(1-2).(2-247):5002" },
+    ],
+  },
+  {
+    label: "山西",
+    sources: [
+      { label: "山西长治电信 · 组播", value: "rtp://239.1.1.(1-125):(8001-8125)" },
+    ],
+  },
+  {
+    label: "内蒙古",
+    sources: [
+      { label: "内蒙古电信 · 组播", value: "rtp://239.29.(0-1).(1-212):(5000-5001)" },
+    ],
+  },
+  {
+    label: "辽宁",
+    sources: [
+      {
+        label: "辽宁移动 · 单播域名源",
+        value:
+          "http://hwottcdn.ln.chinamobile.com/PLTV/11/224/322122(5001-7999)/index.m3u8",
+      },
+      {
+        label: "辽宁移动 · 单播 IP 源",
+        value: "http://39.134.52.153/PLTV/88888888/224/322122(5001-7999)/index.m3u8",
+      },
+      {
+        label: "辽宁移动 · 组播",
+        segments: [
+          { label: "A 段 · 端口 20010-20086", value: "rtp://232.11.0.(41-254):(20010-20086)" },
+          { label: "B 段 · 端口 20087-20163", value: "rtp://232.11.0.(41-254):(20087-20163)" },
+          { label: "C 段 · 端口 20164-20239", value: "rtp://232.11.0.(41-254):(20164-20239)" },
+        ],
+      },
+      { label: "辽宁联通 · 组播", value: "rtp://232.0.0.(1-252):1234" },
+      { label: "辽宁电信 · 组播", segments: buildLiaoningTelecom() },
+    ],
+  },
+  {
+    label: "吉林",
+    sources: [{ label: "吉林电信 · 组播", value: "rtp://239.37.(0-1).(1-254):5540" }],
+  },
+  {
+    label: "黑龙江",
+    sources: [
+      { label: "黑龙江联通 · 组播", value: "rtp://229.58.190.(1-214):5000" },
+      { label: "黑龙江移动 · 组播", value: "rtp://239.0.(0-2).(4-99):5140" },
+    ],
+  },
+  {
+    label: "上海",
+    sources: [
+      {
+        label: "上海电信 · 单播 tsfile",
+        value: "http://58.34.204.67:9901/tsfile/live/(0001-1020)_1.m3u8",
+      },
+      { label: "上海移动 · 组播", value: "rtp://225.0.(0-1).(1-237):6140" },
+      { label: "上海联通 · 组播", value: "rtp://238.200.200.(7-217):5540" },
+    ],
+  },
+  {
+    label: "江苏",
+    sources: [
+      {
+        label: "江苏移动 · 单播魔百盒 4",
+        value:
+          "http://ott.mobaibox.com/PLTV/4/224/322122(5500-8900)/index.m3u8",
+      },
+      {
+        label: "江苏移动 · 单播魔百盒 3",
+        value:
+          "http://ott.mobaibox.com/PLTV/3/224/322122(5700-7500)/index.m3u8",
+      },
+      {
+        label: "江苏移动 · 单播 PLTV",
+        value: "http://223.110.235.36/ott.js.chinamobile.com/PLTV/3/224/322122(7600-8000)/index.m3u8",
+      },
+    ],
+  },
+  {
+    label: "浙江",
+    sources: [{ label: "浙江电信 · 组播", value: "rtp://233.50.(200-202).(4-248):5140" }],
+  },
+  {
+    label: "福建",
+    sources: [
+      {
+        label: "福建电信 · 单播 PLTV",
+        value: "http://27.148.240.185/PLTV/88888888/224/322122(6700-7410)/1.m3u8",
+      },
+      { label: "福建电信 · 组播", value: "rtp://239.61.(4-5).(1-217):1025" },
+      { label: "福建联通 · 组播", value: "rtp://239.255.40.(2-165):8208" },
+    ],
+  },
+  {
+    label: "山东",
+    sources: [
+      {
+        label: "山东移动 · 单播 CHANNEL",
+        value: "http://ucdn.sd.chinamobile.com:8089/00/SNM/CHANNEL00000(076-666)/index.m3u8",
+      },
+      { label: "山东电信 · 组播", value: "rtp://239.21.(1-2).(1-254):5002" },
+      { label: "山东青岛联通 · 组播", value: "rtp://239.253.254.(1-254):8000" },
+      { label: "山东烟台联通 · 组播", value: "rtp://239.253.248.(4-254):8000" },
+    ],
+  },
+  {
+    label: "河南",
+    sources: [
+      {
+        label: "河南移动 · 单播域名源",
+        value:
+          "http://iptv.cdn.ha.chinamobile.com/PLTV/88888888/224/322122(6300-7400)/index.m3u8",
+      },
+      {
+        label: "河南移动 · 单播 tsfile",
+        value:
+          "http://39.165.39.49:19901/tsfile/live/(1000-1200)_1.m3u8?key=txiptv&playlive=0&authid=0",
+      },
+      { label: "河南电信 · 组播", value: "rtp://239.16.10.(1-244):2000" },
+    ],
+  },
+  {
+    label: "湖北",
+    sources: [
+      {
+        label: "湖北电信 · 单播 tsfile",
+        value: "http://59.173.243.210:9901/tsfile/live/(0001-1040)_1.m3u8",
+      },
+    ],
+  },
+  {
+    label: "湖南",
+    sources: [
+      { label: "湖南移动 · 组播", value: "rtp://239.1.(0-1).(1-249):1025" },
+      { label: "湖南电信 · 组播 1234", value: "rtp://239.76.(245-248).(2-254):1234" },
+      { label: "湖南电信 · 组播 9000", value: "rtp://239.76.(252-255).(2-254):9000" },
+    ],
+  },
+  {
+    label: "广东",
+    sources: [
+      {
+        label: "广东 IPTV · 单播 se_idx",
+        value:
+          "http://116.199.5.58:8114/index.m3u8?3Fsv_chan_hls_se_idx=(1-60)&FvSeid=1&Fsv_ctype=LIVES&Fsv_otype=1&Provider_id=&Pcontent_id=.m3u8",
+      },
+    ],
+  },
+  {
+    label: "广西",
+    sources: [
+      {
+        label: "广西移动 · 单播 PLTV",
+        value: "http://36.159.12.236/PLTV/88888888/224/3221226(000-999)/index.m3u8",
+      },
+      { label: "广西电信 · 组播", value: "rtp://239.81.0.(2-253):4056" },
+    ],
+  },
+  {
+    label: "海南",
+    sources: [{ label: "海南电信 · 组播", value: "rtp://239.253.64.(1-254):5140" }],
+  },
+  {
+    label: "重庆",
+    sources: [
+      {
+        label: "重庆联通 · 单播 RTSP",
+        value:
+          "rtsp://123.147.112.17:8089/04000001/0100000000400000000000000000(0001-0999)",
+      },
+      { label: "重庆移动 · 组播", value: "rtp://239.253.112.(1-92):9000" },
+      { label: "重庆联通 · 组播", value: "rtp://225.0.4.(12-220):7980" },
+    ],
+  },
+  {
+    label: "四川",
+    sources: [{ label: "四川联通 · 组播", value: "rtp://239.0.0.(1-201):5140" }],
+  },
+  {
+    label: "贵州",
+    sources: [
+      {
+        label: "贵州移动 · 单播 PLTV",
+        value:
+          "http://cdnrrs.gz.chinamobile.com/PLTV/88888888/224/322122(5600-6400)/1/index.m3u8?fmt=ts2hls",
+      },
+      { label: "贵州电信 · 组播", value: "rtp://238.255.2.(1-224):5999" },
+      { label: "贵州移动 · 组播", value: "rtp://239.10.(1-2).(2-233):5599" },
+    ],
+  },
+  {
+    label: "西藏",
+    sources: [{ label: "西藏电信 · 组播", value: "rtp://239.105.0.(7-140):5140" }],
+  },
+  {
+    label: "陕西",
+    sources: [
+      {
+        label: "陕西移动 · 单播 PLTV",
+        value:
+          "http://dbiptv.sn.chinamobile.com/PLTV/8888889(0-3)/224/322122(5785-7140)/index.m3u8",
+      },
+    ],
+  },
+  {
+    label: "甘肃",
+    sources: [
+      { label: "甘肃联通 · 组播", value: "rtp://239.255.36.(4-154):8231" },
+      { label: "甘肃电信 · 组播", value: "rtp://239.255.(29-30).(2-254):8231" },
+    ],
+  },
+  {
+    label: "新疆",
+    sources: [{ label: "新疆电信 · 组播", value: "rtp://238.125.(0-7).(1-254):5140" }],
+  },
 ];
 
 const phaseText: Record<string, string> = {
@@ -205,6 +450,42 @@ function applyPreset(v: string) {
   const empty = expressions.value.findIndex((s) => !s.trim());
   if (empty >= 0) expressions.value[empty] = v;
   else expressions.value.push(v);
+}
+
+const provinceIndex = ref<number | null>(null);
+const sourceIndex = ref<number | null>(null);
+const segmentValue = ref("");
+
+const activeProvince = computed<ProvincePreset | null>(() => {
+  if (provinceIndex.value === null) return null;
+  return presets[provinceIndex.value] ?? null;
+});
+
+const activeSource = computed<PresetSource | null>(() => {
+  const p = activeProvince.value;
+  if (!p || sourceIndex.value === null) return null;
+  return p.sources[sourceIndex.value] ?? null;
+});
+
+function onProvinceChange(e: Event) {
+  const raw = (e.target as HTMLSelectElement).value;
+  provinceIndex.value = raw === "" ? null : Number(raw);
+  sourceIndex.value = null;
+  segmentValue.value = "";
+}
+
+function onSourceChange(e: Event) {
+  const raw = (e.target as HTMLSelectElement).value;
+  sourceIndex.value = raw === "" ? null : Number(raw);
+  segmentValue.value = "";
+  const s = activeSource.value;
+  if (s && s.value) applyPreset(s.value);
+}
+
+function onSegmentChange(e: Event) {
+  const v = (e.target as HTMLSelectElement).value;
+  segmentValue.value = v;
+  if (v) applyPreset(v);
 }
 
 watch(expressions, () => updateEstimate(), { deep: true });
@@ -565,9 +846,36 @@ onUnmounted(() => {
             </div>
           </div>
           <div class="preset-row">
-            <select @change="applyPreset(($event.target as HTMLSelectElement).value)">
-              <option value="">选择常见运营商表达式…</option>
-              <option v-for="p in presets" :key="p.value" :value="p.value">{{ p.label }}</option>
+            <select
+              :value="provinceIndex === null ? '' : String(provinceIndex)"
+              @change="onProvinceChange"
+            >
+              <option value="">选择省份…</option>
+              <option v-for="(p, i) in presets" :key="p.label" :value="String(i)">{{ p.label }}</option>
+            </select>
+            <select
+              :value="sourceIndex === null ? '' : String(sourceIndex)"
+              :disabled="!activeProvince"
+              @change="onSourceChange"
+            >
+              <option value="">
+                {{ activeProvince ? `选择运营商 / 来源（共 ${activeProvince.sources.length} 项）…` : "先选省份…" }}
+              </option>
+              <option
+                v-for="(s, i) in activeProvince ? activeProvince.sources : []"
+                :key="s.label"
+                :value="String(i)"
+              >
+                {{ s.label }}
+              </option>
+            </select>
+            <select
+              v-if="activeSource && activeSource.segments"
+              :value="segmentValue"
+              @change="onSegmentChange"
+            >
+              <option value="">选择具体段位（共 {{ activeSource.segments.length }} 段）…</option>
+              <option v-for="s in activeSource.segments" :key="s.value" :value="s.value">{{ s.label }}</option>
             </select>
             <span class="hint">预计 {{ estimate.toLocaleString() }} 个地址</span>
           </div>
@@ -1002,9 +1310,11 @@ textarea {
   display: flex;
   gap: 10px;
   align-items: center;
+  flex-wrap: wrap;
 }
 .preset-row select {
-  flex: 1;
+  flex: 1 1 160px;
+  min-width: 0;
 }
 .hint {
   color: var(--muted);
