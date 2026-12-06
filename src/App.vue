@@ -545,7 +545,7 @@ onUnmounted(() => {
 
         <div v-if="mode === 'blind'" class="form">
           <div class="field">
-            <span>盲扫表达式（可添加多个，展开后合并）</span>
+            <span>盲扫表达式（可添加多个，展开后合并；支持 (1-999) 与 (0-f) 十六进制，多段区间做笛卡尔积）</span>
             <div v-for="(_, i) in expressions" :key="i" class="src-row">
               <input
                 v-model="expressions[i]"

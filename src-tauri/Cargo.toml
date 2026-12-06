@@ -1,6 +1,6 @@
 [package]
 name = "iptv-scan-studio"
-version = "0.1.18"
+version = "0.1.19"
 description = "IPTV 直播源盲扫、有效性检验与台标识别"
 authors = ["you"]
 edition = "2021"
