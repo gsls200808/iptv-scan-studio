@@ -29,6 +29,14 @@ const itemMap = reactive<Record<number, ScanItem>>({});
 const filter = ref("valid");
 const query = ref("");
 const preferOriginal = ref(false);
+const qualityOptions = [
+  { value: "SD", label: "标清" },
+  { value: "HD", label: "高清" },
+  { value: "4K", label: "4K" },
+  { value: "8K", label: "8K" },
+];
+const qualityFilter = ref<string[]>([]);
+const exportQualities = ref<string[]>([]);
 const preview = ref<ScanItem | null>(null);
 const toast = ref("");
 let toastTimer: number | undefined;
@@ -88,6 +96,8 @@ const list = computed(() => {
       )
         return false;
       if (filter.value === "corrected" && !it.corrected) return false;
+      if (qualityFilter.value.length && !qualityFilter.value.includes(it.quality))
+        return false;
       if (!q) return true;
       return (
         it.name.toLowerCase().includes(q) ||
@@ -131,6 +141,22 @@ function toggleAll() {
 function displayName(it: ScanItem): string {
   return it.manual_name || it.name || "未命名频道";
 }
+
+function qualityLabel(q: string): string {
+  return qualityOptions.find((o) => o.value === q)?.label ?? q;
+}
+
+function toggleQualityFilter(v: string) {
+  const i = qualityFilter.value.indexOf(v);
+  if (i >= 0) qualityFilter.value.splice(i, 1);
+  else qualityFilter.value.push(v);
+}
+
+const exportQualityText = computed(() =>
+  exportQualities.value.length
+    ? exportQualities.value.map((v) => qualityLabel(v)).join("+")
+    : "全部",
+);
 
 function showToast(msg: string) {
   toast.value = msg;
@@ -330,9 +356,17 @@ async function exportM3u() {
   });
   if (typeof path === "string") {
     try {
-      const n = await api.exportPlaylist(path, true, !preferOriginal.value);
+      const n = await api.exportPlaylist(
+        path,
+        true,
+        !preferOriginal.value,
+        exportQualities.value,
+      );
       const modeText = preferOriginal.value ? "保留原名" : "优先识别名";
-      showToast(`已导出 ${n} 条（${modeText}）到 ${path}`);
+      const qText = exportQualities.value.length
+        ? ` · 清晰度 ${exportQualityText.value}`
+        : "";
+      showToast(`已导出 ${n} 条（${modeText}${qText}）到 ${path}`);
     } catch (e) {
       showToast(String(e));
     }
@@ -632,6 +666,17 @@ onUnmounted(() => {
               待纠错 {{ correctedCount }}
             </button>
             <button :class="{ active: filter === 'all' }" @click="filter = 'all'">全部</button>
+            <span class="filter-sep"></span>
+            <button
+              v-for="q in qualityOptions"
+              :key="q.value"
+              class="quality-chip"
+              :class="{ active: qualityFilter.includes(q.value) }"
+              title="按清晰度筛选（可多选）"
+              @click="toggleQualityFilter(q.value)"
+            >
+              {{ q.label }}
+            </button>
           </div>
           <div class="tool-right">
             <label class="select-all" title="全选当前列表">
@@ -653,6 +698,15 @@ onUnmounted(() => {
               <input v-model="preferOriginal" type="checkbox" />
               <span>保留原名</span>
             </label>
+            <details class="quality-pick">
+              <summary>清晰度：{{ exportQualityText }}</summary>
+              <div class="quality-menu">
+                <label v-for="q in qualityOptions" :key="q.value">
+                  <input v-model="exportQualities" type="checkbox" :value="q.value" />
+                  <span>{{ q.label }}</span>
+                </label>
+              </div>
+            </details>
             <button class="ghost" @click="exportM3u">导出 M3U</button>
           </div>
         </div>
@@ -704,6 +758,11 @@ onUnmounted(() => {
                   </button>
                   <span v-if="it.manual_name" class="manual-tag">手动</span>
                 </template>
+                <span
+                  v-if="it.quality"
+                  class="quality"
+                  :class="`q-${it.quality.toLowerCase()}`"
+                >{{ qualityLabel(it.quality) }}</span>
                 <span class="state" :class="it.status">{{ statusText(it.status) }}</span>
                 <span v-if="it.latency_ms" class="latency">{{ it.latency_ms }} ms</span>
               </div>
@@ -1125,6 +1184,7 @@ textarea {
 }
 .filters {
   display: flex;
+  flex-wrap: wrap;
   gap: 6px;
   background: var(--panel-2);
   padding: 4px;
@@ -1331,6 +1391,82 @@ textarea {
   color: #ff9aa8;
   border-color: rgba(255, 90, 110, 0.35);
   background: rgba(255, 90, 110, 0.08);
+}
+.filter-sep {
+  width: 1px;
+  align-self: stretch;
+  margin: 3px 2px;
+  background: var(--line);
+}
+.filters .quality-chip.active {
+  background: rgba(120, 96, 255, 0.22);
+  color: var(--text);
+}
+.quality {
+  flex: none;
+  font-size: 10px;
+  font-weight: 600;
+  padding: 1px 5px;
+  border-radius: 5px;
+  border: 1px solid var(--line);
+  color: var(--muted);
+}
+.quality.q-hd {
+  color: #8fc4ff;
+  border-color: rgba(79, 140, 255, 0.4);
+  background: rgba(79, 140, 255, 0.1);
+}
+.quality.q-4k {
+  color: #c9b3ff;
+  border-color: rgba(140, 96, 255, 0.45);
+  background: rgba(140, 96, 255, 0.12);
+}
+.quality.q-8k {
+  color: #ffcf8a;
+  border-color: rgba(255, 176, 32, 0.45);
+  background: rgba(255, 176, 32, 0.12);
+}
+.quality-pick {
+  position: relative;
+  font-size: 12px;
+  color: var(--muted);
+}
+.quality-pick summary {
+  list-style: none;
+  cursor: pointer;
+  padding: 5px 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  white-space: nowrap;
+}
+.quality-pick summary::-webkit-details-marker {
+  display: none;
+}
+.quality-pick[open] summary {
+  color: var(--text);
+  border-color: rgba(120, 96, 255, 0.5);
+}
+.quality-menu {
+  position: absolute;
+  right: 0;
+  top: calc(100% + 6px);
+  z-index: 40;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  background: var(--panel-2);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.4);
+}
+.quality-menu label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text);
+  white-space: nowrap;
+  cursor: pointer;
 }
 .latency {
   flex: none;

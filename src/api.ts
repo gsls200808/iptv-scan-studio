@@ -19,7 +19,8 @@ export const exportPlaylist = (
   path: string,
   onlyValid: boolean,
   preferRecognized: boolean,
-) => invoke<number>("export_playlist", { path, onlyValid, preferRecognized });
+  qualities: string[],
+) => invoke<number>("export_playlist", { path, onlyValid, preferRecognized, qualities });
 
 export const recognizeItems = (ids: number[], recapture: boolean, useOcr: boolean) =>
   invoke<number>("recognize_items", { ids, recapture, useOcr });

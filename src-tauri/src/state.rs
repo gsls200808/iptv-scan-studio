@@ -32,6 +32,9 @@ pub struct ScanItem {
     pub status: String,
     pub reason: String,
     pub latency_ms: u64,
+    pub width: u32,
+    pub height: u32,
+    pub quality: String,
     pub screenshot: Option<String>,
     pub frames: Vec<String>,
     pub recognized: Option<String>,
@@ -54,6 +57,9 @@ impl ScanItem {
             status: "pending".to_string(),
             reason: String::new(),
             latency_ms: 0,
+            width: 0,
+            height: 0,
+            quality: String::new(),
             screenshot: None,
             frames: Vec::new(),
             recognized: None,
@@ -64,6 +70,21 @@ impl ScanItem {
             topk: Vec::new(),
             note: String::new(),
         }
+    }
+}
+
+/// 按抓帧画面的宽度划分清晰度档位，未抓到画面时返回空串。
+pub fn quality_of_width(width: u32) -> &'static str {
+    if width >= 7680 {
+        "8K"
+    } else if width >= 3840 {
+        "4K"
+    } else if width >= 1280 {
+        "HD"
+    } else if width > 0 {
+        "SD"
+    } else {
+        ""
     }
 }
 

@@ -12,6 +12,9 @@ export interface ScanItem {
   status: string;
   reason: string;
   latency_ms: number;
+  width: number;
+  height: number;
+  quality: string;
   screenshot: string | null;
   frames: string[];
   recognized: string | null;

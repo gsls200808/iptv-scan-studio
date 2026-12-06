@@ -391,9 +391,17 @@ async fn run_scan(
             if let Ok((id, r)) = res {
                 match r {
                     Ok(files) => {
+                        let (w, h) = files
+                            .first()
+                            .and_then(|p| image::image_dimensions(p).ok())
+                            .unwrap_or((0, 0));
+                        let quality = crate::state::quality_of_width(w).to_string();
                         if let Some(item) = update_item(&scan, id, |it| {
                             it.frames = files.iter().map(|p| p.display().to_string()).collect();
                             it.screenshot = files.first().map(|p| p.display().to_string());
+                            it.width = w;
+                            it.height = h;
+                            it.quality = quality;
                         }) {
                             let _ = app.emit(EV_ITEM, &item);
                         }
@@ -686,9 +694,17 @@ async fn recognize_one(
         match media::capture_frames(url, &dir, 3, Duration::from_secs(25), &paths.ua).await {
             Ok(files) => {
                 frames = files.clone();
+                let (w, h) = files
+                    .first()
+                    .and_then(|p| image::image_dimensions(p).ok())
+                    .unwrap_or((0, 0));
+                let quality = crate::state::quality_of_width(w).to_string();
                 if let Some(item) = update_item(scan, id, |it| {
                     it.frames = files.iter().map(|p| p.display().to_string()).collect();
                     it.screenshot = files.first().map(|p| p.display().to_string());
+                    it.width = w;
+                    it.height = h;
+                    it.quality = quality;
                     if it.status != "valid" {
                         it.status = "valid".to_string();
                         it.reason.clear();
@@ -753,6 +769,7 @@ pub fn export_playlist(
     path: String,
     only_valid: bool,
     prefer_recognized: bool,
+    qualities: Vec<String>,
     state: State<'_, AppState>,
 ) -> Result<usize, String> {
     let items = state.scan.items.lock().map_err(|e| e.to_string())?.clone();
@@ -760,6 +777,9 @@ pub fn export_playlist(
     let mut count = 0usize;
     for it in items {
         if only_valid && it.status != "valid" {
+            continue;
+        }
+        if !qualities.is_empty() && !qualities.iter().any(|q| q == &it.quality) {
             continue;
         }
         // 名称优先级：手动名 > 识别名/原名（按导出选项）> 原名
