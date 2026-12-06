@@ -74,13 +74,13 @@ impl ScanItem {
 }
 
 /// 按抓帧画面的宽度划分清晰度档位，未抓到画面时返回空串。
-/// 960×540 及以上的准高清并入高清档，720×576 及以下为标清。
+/// 1280×720 为高清最低标准，低于该宽度归标清。
 pub fn quality_of_width(width: u32) -> &'static str {
     if width >= 7680 {
         "8K"
     } else if width >= 3840 {
         "4K"
-    } else if width >= 960 {
+    } else if width >= 1280 {
         "HD"
     } else if width > 0 {
         "SD"
