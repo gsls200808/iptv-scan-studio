@@ -824,3 +824,59 @@ pub async fn dlna_push(
 ) -> Result<crate::dlna::PushResult, String> {
     crate::dlna::push(&url, &mode, &device, &title).await
 }
+
+#[derive(serde::Serialize)]
+pub struct CastServerInfo {
+    pub port: u16,
+    pub origin: String,
+    pub playlist_url: String,
+    /// 手机侧 DLNA 列表里显示的名称
+    pub renderer_name: String,
+    /// 设备描述地址，可用来确认接收端是否在线
+    pub description_url: String,
+    /// SSDP 是否监听成功（false 时手机搜不到本机）
+    pub renderer_ready: bool,
+}
+
+/// 伪 DLNA 服务信息（地址可通过 /m3u 获取实时播放列表）。
+#[tauri::command]
+pub async fn cast_server_info() -> Result<CastServerInfo, String> {
+    let port = crate::dlna::ensure_server()
+        .await
+        .map_err(|e| e.to_string())?;
+    // 服务在 setup 里已启动，这里兜底保证接收端也在运行
+    crate::dlna::start_renderer(port);
+    let ip = crate::dlna::default_local_ip()
+        .map(|v| v.to_string())
+        .unwrap_or_else(|| "127.0.0.1".to_string());
+    let origin = format!("http://{ip}:{port}");
+    Ok(CastServerInfo {
+        port,
+        description_url: format!("{origin}/dlna/description.xml"),
+        renderer_name: crate::dlna::renderer_name().to_string(),
+        renderer_ready: crate::dlna::renderer_ready(),
+        playlist_url: format!("{origin}/m3u"),
+        origin,
+    })
+}
+
+#[tauri::command]
+pub fn cast_log() -> Vec<crate::castlog::CastEntry> {
+    crate::castlog::entries()
+}
+
+#[tauri::command]
+pub fn cast_clear() {
+    crate::castlog::clear();
+}
+
+#[tauri::command]
+pub fn cast_export(path: String) -> Result<usize, String> {
+    let items = crate::castlog::entries();
+    if items.is_empty() {
+        return Err("暂无推流记录".to_string());
+    }
+    let text = crate::castlog::to_m3u(&items);
+    std::fs::write(&path, text).map_err(|e| format!("写入文件失败: {e}"))?;
+    Ok(items.len())
+}

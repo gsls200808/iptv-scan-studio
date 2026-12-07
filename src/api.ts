@@ -1,5 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import type {
+  CastEntry,
+  CastServerInfo,
   DlnaDevice,
   DlnaPushResult,
   EnvInfo,
@@ -44,3 +46,11 @@ export const dlnaPush = (
   device: DlnaDevice,
   title: string,
 ) => invoke<DlnaPushResult>("dlna_push", { url, mode, device, title });
+
+export const castServerInfo = () => invoke<CastServerInfo>("cast_server_info");
+
+export const castLog = () => invoke<CastEntry[]>("cast_log");
+
+export const castClear = () => invoke<void>("cast_clear");
+
+export const castExport = (path: string) => invoke<number>("cast_export", { path });

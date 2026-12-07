@@ -76,3 +76,24 @@ export interface DlnaPushResult {
   mode: string;
   play_url: string;
 }
+
+export interface CastEntry {
+  id: number;
+  /** in = 手机投屏到本机，out = 本机推送到电视 */
+  origin: string;
+  name: string;
+  url: string;
+  play_url: string;
+  mode: string;
+  device: string;
+  created_at: number;
+}
+
+export interface CastServerInfo {
+  port: number;
+  origin: string;
+  playlist_url: string;
+  renderer_name: string;
+  description_url: string;
+  renderer_ready: boolean;
+}

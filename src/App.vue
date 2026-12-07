@@ -5,7 +5,7 @@ import { convertFileSrc } from "@tauri-apps/api/core";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import { getCurrentWindow, LogicalSize } from "@tauri-apps/api/window";
 import * as api from "./api";
-import type { DlnaDevice, EnvInfo, Progress, ScanItem } from "./types";
+import type { CastEntry, CastServerInfo, DlnaDevice, EnvInfo, Progress, ScanItem } from "./types";
 
 const env = ref<EnvInfo | null>(null);
 const mode = ref<"blind" | "playlist">("blind");
@@ -787,6 +787,7 @@ async function pushTo(device: DlnaDevice) {
     );
     castPlayUrl.value = r.play_url;
     showToast(`已推送到 ${device.name}`);
+    if (castLogOpen.value) await refreshCastLog();
   } catch (e) {
     castError.value = String(e);
   } finally {
@@ -794,8 +795,92 @@ async function pushTo(device: DlnaDevice) {
   }
 }
 
+const castLogOpen = ref(false);
+const castLog = ref<CastEntry[]>([]);
+const castServer = ref<CastServerInfo | null>(null);
+const castLogLoading = ref(false);
+
+async function refreshCastLog() {
+  castLogLoading.value = true;
+  try {
+    const [items, info] = await Promise.all([api.castLog(), api.castServerInfo()]);
+    castLog.value = items;
+    castServer.value = info;
+  } catch (e) {
+    showToast(String(e));
+  } finally {
+    castLogLoading.value = false;
+  }
+}
+
+async function openCastLog() {
+  castLogOpen.value = true;
+  await refreshCastLog();
+}
+
+// 手机随时可能投屏，面板打开期间定时刷新，做到实时看到新地址
+let castTimer: number | undefined;
+watch(castLogOpen, (open) => {
+  if (castTimer) {
+    clearInterval(castTimer);
+    castTimer = undefined;
+  }
+  if (open) {
+    castTimer = window.setInterval(() => void refreshCastLog(), 2500);
+  }
+});
+
+async function clearCastLog() {
+  try {
+    await api.castClear();
+    castLog.value = [];
+    showToast("已清空推流记录");
+  } catch (e) {
+    showToast(String(e));
+  }
+}
+
+async function saveCastLog() {
+  if (!castLog.value.length) {
+    showToast("暂无推流记录");
+    return;
+  }
+  try {
+    const path = await save({
+      defaultPath: "iptv-cast.m3u",
+      filters: [{ name: "M3U", extensions: ["m3u", "m3u8"] }],
+    });
+    if (!path) return;
+    const n = await api.castExport(path);
+    showToast(`已保存 ${n} 条推流记录到 ${path}`);
+  } catch (e) {
+    showToast(String(e));
+  }
+}
+
+async function copyPlaylistUrl() {
+  const url = castServer.value?.playlist_url;
+  if (!url) return;
+  try {
+    await navigator.clipboard.writeText(url);
+    showToast("已复制播放列表地址");
+  } catch {
+    showToast("复制失败，请手动选中复制");
+  }
+}
+
+function castTime(ts: number) {
+  const d = new Date(ts * 1000);
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
 function onKey(e: KeyboardEvent) {
   if (e.key !== "Escape") return;
+  if (castLogOpen.value) {
+    castLogOpen.value = false;
+    return;
+  }
   if (castOpen.value) {
     closeCast();
     return;
@@ -853,6 +938,7 @@ onMounted(async () => {
 onUnmounted(() => {
   unlisteners.forEach((u) => u());
   window.removeEventListener("keydown", onKey);
+  if (castTimer) clearInterval(castTimer);
 });
 </script>
 
@@ -1084,6 +1170,9 @@ onUnmounted(() => {
               </div>
             </details>
             <button class="ghost" @click="exportM3u">导出 M3U</button>
+            <button class="ghost" @click="openCastLog">
+              推流记录<span v-if="castLog.length">（{{ castLog.length }}）</span>
+            </button>
           </div>
         </div>
 
@@ -1260,6 +1349,62 @@ onUnmounted(() => {
           <div v-if="castPlayUrl" class="cast-tip ok">
             已推送：<code>{{ castPlayUrl }}</code>
           </div>
+        </div>
+      </div>
+    </div>
+
+    <div v-if="castLogOpen" class="cast-mask" @click.self="castLogOpen = false">
+      <div class="cast-panel">
+        <header class="cast-head">
+          <strong>投屏记录 · DLNA 接收与推送</strong>
+          <button class="ghost tiny" @click="castLogOpen = false">关闭</button>
+        </header>
+        <div class="cast-target">
+          <div class="cast-target-name">
+            接收投屏 · {{ castServer?.renderer_name || "IPTV Scan Studio 投屏接收" }}
+          </div>
+          <div
+            class="cast-tip"
+            :class="castServer?.renderer_ready ? 'ok' : 'err'"
+          >
+            {{
+              castServer?.renderer_ready
+                ? "已在局域网广播：手机视频的「投屏 / 无线显示」里选择该设备，地址会自动记录到下方"
+                : "SSDP 未监听（1900 端口可能被占用），手机可能搜不到本机"
+            }}
+          </div>
+        </div>
+        <div class="cast-target">
+          <div class="cast-target-name">播放列表地址（电视/播放器可直接订阅）</div>
+          <div class="cast-url-row">
+            <code>{{ castServer?.playlist_url || "服务启动中…" }}</code>
+            <button class="ghost tiny" :disabled="!castServer" @click="copyPlaylistUrl">复制</button>
+          </div>
+        </div>
+        <div class="cast-devices">
+          <div class="cast-devices-head">
+            <span>已记录 {{ castLog.length }} 条</span>
+            <div class="cast-head-actions">
+              <button class="ghost tiny" :disabled="castLogLoading" @click="refreshCastLog">刷新</button>
+              <button class="ghost tiny" :disabled="!castLog.length" @click="clearCastLog">清空</button>
+            </div>
+          </div>
+          <div v-if="!castLog.length" class="cast-tip">
+            还没有记录：手机把视频投到本设备，或用「推流到 TV」推送成功后都会出现在这里
+          </div>
+          <div v-for="e in castLog" :key="e.id" class="cast-row">
+            <div class="cast-row-main">
+              <span class="cast-row-name">{{ e.name }}</span>
+              <span class="cast-row-meta">
+                {{ e.origin === "in" ? "被投屏" : e.mode === "relay" ? "中转推送" : "直推" }} ·
+                {{ e.device }} · {{ castTime(e.created_at) }}
+              </span>
+            </div>
+            <code class="cast-row-url" :title="e.play_url">{{ e.play_url }}</code>
+          </div>
+        </div>
+        <div class="cast-foot">
+          <button class="ghost" :disabled="!castLog.length" @click="saveCastLog">保存为 M3U</button>
         </div>
       </div>
     </div>
@@ -2191,6 +2336,57 @@ textarea {
 }
 .cast-tip code {
   font-size: 11px;
+}
+.cast-url-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.cast-url-row code {
+  flex: 1;
+  font-size: 11px;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.cast-head-actions {
+  display: flex;
+  gap: 8px;
+}
+.cast-row {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: #0a101a;
+}
+.cast-row-main {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.cast-row-name {
+  font-size: 13px;
+}
+.cast-row-meta {
+  font-size: 11px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+.cast-row-url {
+  font-size: 11px;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.cast-foot {
+  display: flex;
+  justify-content: flex-end;
 }
 .toast {
   position: fixed;

@@ -1,3 +1,4 @@
+mod castlog;
 mod commands;
 mod dlna;
 pub mod imageutil;
@@ -20,6 +21,11 @@ pub fn run() {
         .setup(|app| {
             let paths = AppPaths::resolve(&app.handle());
             app.manage(AppState::new(paths));
+            tauri::async_runtime::spawn(async {
+                if let Ok(port) = dlna::ensure_server().await {
+                    dlna::start_renderer(port);
+                }
+            });
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -34,6 +40,10 @@ pub fn run() {
             commands::recognize_items,
             commands::dlna_discover,
             commands::dlna_push,
+            commands::cast_server_info,
+            commands::cast_log,
+            commands::cast_clear,
+            commands::cast_export,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

@@ -1859,7 +1859,7 @@ checksum = "007d6e6b91097094791302ccc6cd0588e0700ddac5c6829035bcd71eff4dc433"
 
 [[package]]
 name = "iptv-scan-studio"
-version = "0.1.21"
+version = "0.1.22"
 dependencies = [
  "anyhow",
  "encoding_rs",
@@ -1870,6 +1870,7 @@ dependencies = [
  "reqwest 0.12.28",
  "serde",
  "serde_json",
+ "socket2",
  "tauri",
  "tauri-build",
  "tauri-plugin-dialog",
