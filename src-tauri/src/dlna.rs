@@ -16,6 +16,8 @@ const SSDP_ADDR: &str = "239.255.255.250:1900";
 const SEARCH_TARGET: &str = "urn:schemas-upnp-org:device:MediaRenderer:1";
 const DLNA_DEVICE_TYPE: &str = "urn:schemas-dlna-org:device:MediaRenderer:1";
 const AV_SERVICE: &str = "urn:schemas-upnp-org:service:AVTransport:1";
+const DIAL_SERVICE: &str = "urn:dial-multiscreen-org:service:dial:1";
+const DIAL_DEVICE_TYPE: &str = "urn:dial-multiscreen-org:device:dial:1";
 
 // ---------- 发现诊断 ----------
 
@@ -639,6 +641,20 @@ async fn handle_conn(mut s: TcpStream, peer: String) -> Result<()> {
         return Ok(());
     }
 
+    // DIAL 接收端：手机投屏发现与应用启动（学习强国等 App 使用）
+    if path.starts_with("/dial/") {
+        return handle_dial(
+            &mut s,
+            &method,
+            &path,
+            &raw_path,
+            &body_text,
+            host.as_deref(),
+            &peer,
+        )
+        .await;
+    }
+
     // DLNA 接收端：设备描述、服务描述与 SOAP 控制端点
     if path == "/dlna/description.xml" || path.starts_with("/dlna/") {
         return handle_dlna(&mut s, &method, &path, &head, &body_text, host.as_deref(), &peer)
@@ -858,9 +874,14 @@ fn renderer_socket() -> Option<std::net::UdpSocket> {
 }
 
 fn ssdp_reply(ip: Ipv4Addr, port: u16, st: &str) -> String {
+    let location = if st == DIAL_SERVICE || st == DIAL_DEVICE_TYPE {
+        format!("http://{ip}:{port}/dial/device.xml")
+    } else {
+        format!("http://{ip}:{port}/dlna/description.xml")
+    };
     format!(
         "HTTP/1.1 200 OK\r\nCACHE-CONTROL: max-age=1800\r\nEXT:\r\n\
-         LOCATION: http://{ip}:{port}/dlna/description.xml\r\n\
+         LOCATION: {location}\r\n\
          SERVER: Windows/10.0 UPnP/1.0 IPTVScan/1.0\r\n\
          ST: {st}\r\nUSN: {}\r\nBOOTID.UPNP.ORG: 1\r\nCONFIGID.UPNP.ORG: 1\r\n\r\n",
         usn_for(st)
@@ -899,6 +920,12 @@ fn canonical_st(st: &str) -> Option<&'static str> {
     {
         return Some(RENDERER_DEVICE_TYPE);
     }
+    let dial_family = st_family(DIAL_SERVICE);
+    if family.eq_ignore_ascii_case(&dial_family)
+        || family.eq_ignore_ascii_case(&st_family(DIAL_DEVICE_TYPE))
+    {
+        return Some(DIAL_SERVICE);
+    }
     for (service, base) in [
         (AV_SERVICE, st_family(AV_SERVICE)),
         (CM_SERVICE, st_family(CM_SERVICE)),
@@ -927,6 +954,8 @@ fn search_replies(req: &str, port: u16, from: &IpAddr) -> Vec<String> {
             "upnp:rootdevice",
             RENDERER_DEVICE_TYPE,
             DLNA_DEVICE_TYPE,
+            DIAL_SERVICE,
+            DIAL_DEVICE_TYPE,
             AV_SERVICE,
             CM_SERVICE,
             RC_SERVICE,
@@ -960,13 +989,20 @@ fn notify_alive(port: u16) {
         for nt in [
             RENDERER_DEVICE_TYPE,
             DLNA_DEVICE_TYPE,
+            DIAL_SERVICE,
+            DIAL_DEVICE_TYPE,
             "upnp:rootdevice",
             RENDERER_UDN,
         ] {
+            let location = if nt == DIAL_SERVICE || nt == DIAL_DEVICE_TYPE {
+                format!("http://{ip}:{port}/dial/device.xml")
+            } else {
+                format!("http://{ip}:{port}/dlna/description.xml")
+            };
             let msg = format!(
                 "NOTIFY * HTTP/1.1\r\nHOST: 239.255.255.250:1900\r\n\
                  CACHE-CONTROL: max-age=1800\r\n\
-                 LOCATION: http://{ip}:{port}/dlna/description.xml\r\n\
+                 LOCATION: {location}\r\n\
                  NT: {nt}\r\nNTS: ssdp:alive\r\n\
                  SERVER: Windows/10.0 UPnP/1.0 IPTVScan/1.0\r\n\
                  USN: {}\r\nBOOTID.UPNP.ORG: 1\r\nCONFIGID.UPNP.ORG: 1\r\n\r\n",
@@ -1313,6 +1349,220 @@ fn description_xml(base: &str) -> String {
          <eventSubURL>/dlna/rc</eventSubURL></service>\
          </serviceList></device></root>"
     )
+}
+
+// ---------- DIAL 接收端 ----------
+
+fn dial_state() -> &'static Mutex<Option<String>> {
+    static STATE: OnceLock<Mutex<Option<String>>> = OnceLock::new();
+    STATE.get_or_init(|| Mutex::new(None))
+}
+
+fn hex_val(c: u8) -> Option<u8> {
+    match c {
+        b'0'..=b'9' => Some(c - b'0'),
+        b'a'..=b'f' => Some(c - b'a' + 10),
+        b'A'..=b'F' => Some(c - b'A' + 10),
+        _ => None,
+    }
+}
+
+fn percent_decode(s: &str) -> String {
+    let bytes = s.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let (Some(h), Some(l)) = (hex_val(bytes[i + 1]), hex_val(bytes[i + 2])) {
+                out.push((h << 4) | l);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(if bytes[i] == b'+' { b' ' } else { bytes[i] });
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).to_string()
+}
+
+fn dial_param(params: &str, candidates: &[&str]) -> Option<String> {
+    for pair in params.split('&') {
+        let Some((k, v)) = pair.split_once('=') else {
+            continue;
+        };
+        if candidates.iter().any(|c| k.eq_ignore_ascii_case(c)) {
+            let decoded = percent_decode(v).trim().to_string();
+            if !decoded.is_empty() {
+                return Some(decoded);
+            }
+        }
+    }
+    None
+}
+
+fn dial_launch_url(raw_path: &str, body: &str) -> Option<String> {
+    let mut params = String::new();
+    if let Some((_, q)) = raw_path.split_once('?') {
+        params.push_str(q);
+    }
+    if !body.is_empty() {
+        if !params.is_empty() {
+            params.push('&');
+        }
+        params.push_str(body);
+    }
+    let keys = [
+        "url", "uri", "src", "source", "playUrl", "play_url", "mediaUrl", "media_url",
+        "videoUrl", "video_url", "contentUrl", "content_url", "stream", "payload",
+    ];
+    if let Some(v) = dial_param(&params, &keys) {
+        if v.starts_with("http://") || v.starts_with("https://") {
+            return Some(v);
+        }
+    }
+    for token in params.split(|c: char| matches!(c, '&' | ' ' | '\r' | '\n' | '"' | '\'')) {
+        let t = percent_decode(token);
+        if t.starts_with("http://") || t.starts_with("https://") {
+            return Some(t.trim_end_matches(['}', ',']).to_string());
+        }
+    }
+    None
+}
+
+fn dial_description_xml(base: &str) -> String {
+    let base = xml_escape(base);
+    let apps = [
+        "YouTube",
+        "Netflix",
+        "xuexi",
+        "xuexiqiangguo",
+        "com.xuexi",
+        "IPTVScan",
+    ];
+    let app_list: String = apps
+        .iter()
+        .map(|a| {
+            format!(
+                "<application><name>{}</name><allowStop>true</allowStop></application>",
+                xml_escape(a)
+            )
+        })
+        .collect();
+    format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\r\n\
+         <root xmlns=\"urn:dial-multiscreen-org:schemas:dial\" xmlns:upnp=\"urn:schemas-upnp-org:device-1-0\">\
+         <specVersion><major>1</major><minor>1</minor></specVersion>\
+         <URLBase>{base}/dial/</URLBase>\
+         <device>\
+         <deviceType>{DIAL_DEVICE_TYPE}</deviceType>\
+         <friendlyName>{RENDERER_NAME}</friendlyName>\
+         <manufacturer>IPTV Scan Studio</manufacturer>\
+         <modelName>IPTVScanDial</modelName>\
+         <modelDescription>接收手机投屏并实时生成 M3U 播放列表</modelDescription>\
+         <UDN>{RENDERER_UDN}</UDN>\
+         <serviceList>\
+         <service><serviceType>{DIAL_SERVICE}</serviceType>\
+         <serviceId>urn:dial-multiscreen-org:serviceId:dial</serviceId>\
+         <controlURL>/dial</controlURL>\
+         <eventSubURL></eventSubURL>\
+         <SCPDURL></SCPDURL></service>\
+         </serviceList>\
+         <applicationList>{app_list}</applicationList>\
+         </device></root>"
+    )
+}
+
+fn dial_app_status_xml(app: &str, running: bool) -> String {
+    format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\r\n\
+         <service xmlns=\"urn:dial-multiscreen-org:schemas:dial\">\
+         <name>{}</name><options allowStop=\"true\"/>\
+         <state>{}</state><additionalData></additionalData></service>",
+        xml_escape(app),
+        if running { "running" } else { "stopped" }
+    )
+}
+
+async fn respond_created(s: &mut TcpStream, location: &str) -> Result<()> {
+    let head = format!(
+        "HTTP/1.1 201 Created\r\nLocation: {location}\r\nContent-Length: 0\r\nConnection: close\r\nAccess-Control-Allow-Origin: *\r\n\r\n"
+    );
+    s.write_all(head.as_bytes()).await?;
+    let _ = s.shutdown().await;
+    Ok(())
+}
+
+async fn handle_dial(
+    s: &mut TcpStream,
+    method: &str,
+    path: &str,
+    raw_path: &str,
+    body: &str,
+    host: Option<&str>,
+    peer: &str,
+) -> Result<()> {
+    push_diag("dial", format!("{method} {path} from={peer}"));
+    let base = match host.map(str::trim).filter(|h| !h.is_empty()) {
+        Some(h) => format!("http://{h}"),
+        None => format!(
+            "http://{}:{}",
+            default_local_ip().unwrap_or(Ipv4Addr::new(127, 0, 0, 1)),
+            server_port().unwrap_or(0)
+        ),
+    };
+    if path == "/dial/device.xml" {
+        respond(
+            s,
+            200,
+            "text/xml; charset=\"utf-8\"",
+            &dial_description_xml(&base),
+        )
+        .await?;
+        return Ok(());
+    }
+    if let Some(app) = path.strip_prefix("/dial/apps/") {
+        let app = app.trim_matches('/');
+        let location = format!("/dial/apps/{app}");
+        if method.eq_ignore_ascii_case("GET") {
+            let running = dial_state()
+                .lock()
+                .ok()
+                .and_then(|g| g.clone())
+                .as_deref()
+                == Some(app);
+            respond(
+                s,
+                200,
+                "text/xml; charset=\"utf-8\"",
+                &dial_app_status_xml(app, running),
+            )
+            .await?;
+            return Ok(());
+        }
+        if method.eq_ignore_ascii_case("DELETE") {
+            if let Ok(mut g) = dial_state().lock() {
+                *g = None;
+            }
+            respond(s, 200, "text/plain", "").await?;
+            return Ok(());
+        }
+        if method.eq_ignore_ascii_case("POST") {
+            if let Some(url) = dial_launch_url(raw_path, body) {
+                let title = guess_title(&url);
+                crate::castlog::record_in(&title, &url, peer);
+                push_diag("dial", format!("启动应用 {app} -> 记录 {url}"));
+            } else {
+                push_diag("dial", format!("启动应用 {app}，未解析到媒体 URL"));
+            }
+            if let Ok(mut g) = dial_state().lock() {
+                *g = Some(app.to_string());
+            }
+            respond_created(s, &location).await?;
+            return Ok(());
+        }
+    }
+    respond(s, 404, "text/plain", "not found").await?;
+    Ok(())
 }
 
 const AVT_SCPD: &str = r#"<?xml version="1.0" encoding="utf-8"?>
