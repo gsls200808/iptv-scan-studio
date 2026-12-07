@@ -404,8 +404,6 @@ pub async fn push(
         .await
         .map_err(|e| e.to_string())?;
 
-    crate::castlog::record(title, url, &play_url, mode, &device.name);
-
     Ok(PushResult {
         mode: mode.to_string(),
         play_url,
@@ -843,13 +841,21 @@ fn notify_alive(port: u16) {
 }
 
 fn spawn_ssdp(port: u16) {
+    // 先同步尝试一次绑定，让界面上的「接收中」状态立刻准确
+    let first = renderer_socket();
+    if first.is_some() {
+        SSDP_READY.store(true, Ordering::Relaxed);
+    }
     std::thread::spawn(move || {
         // 1900 被占用时持续重试，避免开机时机不对就永久降级
-        let sock = loop {
-            if let Some(s) = renderer_socket() {
-                break s;
-            }
-            std::thread::sleep(Duration::from_secs(20));
+        let sock = match first {
+            Some(s) => s,
+            None => loop {
+                if let Some(s) = renderer_socket() {
+                    break s;
+                }
+                std::thread::sleep(Duration::from_secs(20));
+            },
         };
         SSDP_READY.store(true, Ordering::Relaxed);
         let mut last_notify = Instant::now()

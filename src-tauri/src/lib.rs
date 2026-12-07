@@ -22,9 +22,8 @@ pub fn run() {
             let paths = AppPaths::resolve(&app.handle());
             app.manage(AppState::new(paths));
             tauri::async_runtime::spawn(async {
-                if let Ok(port) = dlna::ensure_server().await {
-                    dlna::start_renderer(port);
-                }
+                // 接收端（SSDP）不随程序启动，点开「投屏记录」时才启动
+                let _ = dlna::ensure_server().await;
             });
             Ok(())
         })

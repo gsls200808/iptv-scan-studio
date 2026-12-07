@@ -834,7 +834,7 @@ async function clearCastLog() {
   try {
     await api.castClear();
     castLog.value = [];
-    showToast("已清空推流记录");
+    showToast("已清空投屏记录");
   } catch (e) {
     showToast(String(e));
   }
@@ -842,7 +842,7 @@ async function clearCastLog() {
 
 async function saveCastLog() {
   if (!castLog.value.length) {
-    showToast("暂无推流记录");
+    showToast("暂无投屏记录");
     return;
   }
   try {
@@ -852,7 +852,7 @@ async function saveCastLog() {
     });
     if (!path) return;
     const n = await api.castExport(path);
-    showToast(`已保存 ${n} 条推流记录到 ${path}`);
+    showToast(`已保存 ${n} 条投屏记录到 ${path}`);
   } catch (e) {
     showToast(String(e));
   }
@@ -1171,7 +1171,7 @@ onUnmounted(() => {
             </details>
             <button class="ghost" @click="exportM3u">导出 M3U</button>
             <button class="ghost" @click="openCastLog">
-              推流记录<span v-if="castLog.length">（{{ castLog.length }}）</span>
+              投屏记录<span v-if="castLog.length">（{{ castLog.length }}）</span>
             </button>
           </div>
         </div>
@@ -1356,7 +1356,7 @@ onUnmounted(() => {
     <div v-if="castLogOpen" class="cast-mask" @click.self="castLogOpen = false">
       <div class="cast-panel">
         <header class="cast-head">
-          <strong>投屏记录 · DLNA 接收与推送</strong>
+          <strong>投屏记录 · DLNA 接收</strong>
           <button class="ghost tiny" @click="castLogOpen = false">关闭</button>
         </header>
         <div class="cast-target">
@@ -1390,14 +1390,13 @@ onUnmounted(() => {
             </div>
           </div>
           <div v-if="!castLog.length" class="cast-tip">
-            还没有记录：手机把视频投到本设备，或用「推流到 TV」推送成功后都会出现在这里
+            还没有记录：手机把视频投到本设备后，投屏地址会自动出现在这里
           </div>
           <div v-for="e in castLog" :key="e.id" class="cast-row">
             <div class="cast-row-main">
               <span class="cast-row-name">{{ e.name }}</span>
               <span class="cast-row-meta">
-                {{ e.origin === "in" ? "被投屏" : e.mode === "relay" ? "中转推送" : "直推" }} ·
-                {{ e.device }} · {{ castTime(e.created_at) }}
+                被投屏 · {{ e.device }} · {{ castTime(e.created_at) }}
               </span>
             </div>
             <code class="cast-row-url" :title="e.play_url">{{ e.play_url }}</code>

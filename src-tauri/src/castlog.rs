@@ -4,8 +4,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
 
-/// 记录来源：out = 本机推送到电视，in = 手机投屏到本机。
-pub const ORIGIN_OUT: &str = "out";
+/// 记录来源：只记录手机投屏到本机的条目。
 pub const ORIGIN_IN: &str = "in";
 
 /// 一次成功投屏记录。
@@ -31,31 +30,15 @@ fn next_id() -> u64 {
     NEXT.fetch_add(1, Ordering::Relaxed)
 }
 
-/// 记录一次推流，同名同地址去重后追加到末尾。
-pub fn record(name: &str, url: &str, play_url: &str, mode: &str, device: &str) -> CastEntry {
-    push(ORIGIN_OUT, name, url, play_url, mode, device)
-}
-
-/// 记录一次被投屏（手机把视频投到本机）。
+/// 记录一次被投屏（手机把视频投到本机），同名同地址去重后追加到末尾。
 pub fn record_in(name: &str, url: &str, device: &str) -> CastEntry {
-    push(ORIGIN_IN, name, url, url, "receive", device)
-}
-
-fn push(
-    origin: &str,
-    name: &str,
-    url: &str,
-    play_url: &str,
-    mode: &str,
-    device: &str,
-) -> CastEntry {
     let entry = CastEntry {
         id: next_id(),
-        origin: origin.to_string(),
+        origin: ORIGIN_IN.to_string(),
         name: name.to_string(),
         url: url.to_string(),
-        play_url: play_url.to_string(),
-        mode: mode.to_string(),
+        play_url: url.to_string(),
+        mode: "receive".to_string(),
         device: device.to_string(),
         created_at: SystemTime::now()
             .duration_since(UNIX_EPOCH)

@@ -844,7 +844,7 @@ pub async fn cast_server_info() -> Result<CastServerInfo, String> {
     let port = crate::dlna::ensure_server()
         .await
         .map_err(|e| e.to_string())?;
-    // 服务在 setup 里已启动，这里兜底保证接收端也在运行
+    // 接收端只在点开「投屏记录」时启动（仅一次），不随程序启动
     crate::dlna::start_renderer(port);
     let ip = crate::dlna::default_local_ip()
         .map(|v| v.to_string())
