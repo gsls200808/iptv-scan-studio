@@ -77,6 +77,12 @@ export interface DlnaPushResult {
   play_url: string;
 }
 
+export interface DlnaDiag {
+  at: number;
+  kind: string;
+  detail: string;
+}
+
 export interface CastEntry {
   id: number;
   /** in = 手机投屏到本机，out = 本机推送到电视 */
@@ -96,4 +102,5 @@ export interface CastServerInfo {
   renderer_name: string;
   description_url: string;
   renderer_ready: boolean;
+  diagnostics: DlnaDiag[];
 }

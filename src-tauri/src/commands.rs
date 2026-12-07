@@ -836,6 +836,8 @@ pub struct CastServerInfo {
     pub description_url: String,
     /// SSDP 是否监听成功（false 时手机搜不到本机）
     pub renderer_ready: bool,
+    /// 最近收到的 M-SEARCH / HTTP / SOAP 请求，便于排查手机端兼容性
+    pub diagnostics: Vec<crate::dlna::DlnaDiag>,
 }
 
 /// 伪 DLNA 服务信息（地址可通过 /m3u 获取实时播放列表）。
@@ -856,6 +858,7 @@ pub async fn cast_server_info() -> Result<CastServerInfo, String> {
         renderer_name: crate::dlna::renderer_name().to_string(),
         renderer_ready: crate::dlna::renderer_ready(),
         playlist_url: format!("{origin}/m3u"),
+        diagnostics: crate::dlna::diagnostics(),
         origin,
     })
 }

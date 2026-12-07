@@ -1239,7 +1239,7 @@ onUnmounted(() => {
                 <span v-else class="muted">{{
                   it.status === "invalid" ? it.reason || "无效" : it.note || "未识别"
                 }}</span>
-                <span v-if="it.corrected" class="correct">建议改为 “{{ it.corrected }}”</span>
+                <span v-if="it.corrected" class="correct">建议改为 "{{ it.corrected }}"</span>
               </div>
             </div>
             <div class="ops">
@@ -1381,7 +1381,23 @@ onUnmounted(() => {
             <button class="ghost tiny" :disabled="!castServer" @click="copyPlaylistUrl">复制</button>
           </div>
         </div>
+        <details class="cast-diag">
+          <summary>发现诊断（最近 M-SEARCH / HTTP / SOAP 请求）</summary>
+          <div v-if="!castServer?.diagnostics?.length" class="cast-tip">
+            暂无请求；在手机上点「投屏」后这里会显示对方发来的协议细节
+          </div>
+          <div
+            v-for="(d, i) in castServer?.diagnostics || []"
+            :key="`${d.at}-${i}`"
+            class="cast-diag-line"
+          >
+            <span>{{ castTime(d.at) }}</span>
+            <span class="cast-diag-kind">{{ d.kind }}</span>
+            <code>{{ d.detail }}</code>
+          </div>
+        </details>
         <div class="cast-devices">
+
           <div class="cast-devices-head">
             <span>已记录 {{ castLog.length }} 条</span>
             <div class="cast-head-actions">
@@ -2335,6 +2351,29 @@ textarea {
 }
 .cast-tip code {
   font-size: 11px;
+}
+.cast-diag {
+  font-size: 11px;
+  color: var(--muted);
+}
+.cast-diag summary {
+  cursor: pointer;
+  padding: 2px 0;
+}
+.cast-diag-line {
+  display: flex;
+  gap: 8px;
+  padding: 2px 0;
+  border-bottom: 1px dashed var(--line);
+}
+.cast-diag-line code {
+  flex: 1;
+  font-size: 11px;
+  word-break: break-all;
+}
+.cast-diag-kind {
+  min-width: 52px;
+  color: #8fb8ff;
 }
 .cast-url-row {
   display: flex;

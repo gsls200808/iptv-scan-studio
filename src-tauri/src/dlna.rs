@@ -1,7 +1,8 @@
+use std::collections::VecDeque;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{anyhow, Context, Result};
 use regex::Regex;
@@ -13,7 +14,47 @@ use crate::scan::validate::DEFAULT_UA;
 
 const SSDP_ADDR: &str = "239.255.255.250:1900";
 const SEARCH_TARGET: &str = "urn:schemas-upnp-org:device:MediaRenderer:1";
+const DLNA_DEVICE_TYPE: &str = "urn:schemas-dlna-org:device:MediaRenderer:1";
 const AV_SERVICE: &str = "urn:schemas-upnp-org:service:AVTransport:1";
+
+// ---------- 发现诊断 ----------
+
+#[derive(Serialize, Clone)]
+pub struct DlnaDiag {
+    pub at: u64,
+    pub kind: String,
+    pub detail: String,
+}
+
+fn diag_store() -> &'static Mutex<VecDeque<DlnaDiag>> {
+    static DIAG: OnceLock<Mutex<VecDeque<DlnaDiag>>> = OnceLock::new();
+    DIAG.get_or_init(|| Mutex::new(VecDeque::with_capacity(80)))
+}
+
+/// 供界面显示最近收到的 M-SEARCH / HTTP 请求，用于定位手机端协议差异。
+pub fn diagnostics() -> Vec<DlnaDiag> {
+    diag_store()
+        .lock()
+        .map(|g| g.iter().rev().cloned().collect())
+        .unwrap_or_default()
+}
+
+fn push_diag(kind: &str, detail: impl Into<String>) {
+    let at = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    if let Ok(mut g) = diag_store().lock() {
+        g.push_back(DlnaDiag {
+            at,
+            kind: kind.to_string(),
+            detail: detail.into(),
+        });
+        while g.len() > 80 {
+            g.pop_front();
+        }
+    }
+}
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct DlnaDevice {
@@ -360,6 +401,25 @@ fn local_ip_for(device_ip: &str) -> Option<Ipv4Addr> {
     }
 }
 
+/// 优先选与手机同子网的网卡，避免多网卡/VPN 时 LOCATION 指向不可达地址。
+fn local_ip_for_peer(from: IpAddr) -> Option<Ipv4Addr> {
+    let route_ip = local_ip_for(&from.to_string()).or_else(default_local_ip);
+    if let IpAddr::V4(peer) = from {
+        let same_subnet: Vec<Ipv4Addr> = local_ipv4s()
+            .into_iter()
+            .filter(|ip| (u32::from(*ip) & 0xffff_ff00) == (u32::from(peer) & 0xffff_ff00))
+            .collect();
+        if let Some(chosen) = same_subnet
+            .iter()
+            .find(|ip| Some(**ip) == route_ip)
+            .or_else(|| same_subnet.first())
+        {
+            return Some(*chosen);
+        }
+    }
+    route_ip
+}
+
 pub async fn push(
     url: &str,
     mode: &str,
@@ -498,6 +558,23 @@ async fn respond(
     );
     s.write_all(head.as_bytes()).await?;
     s.write_all(body.as_bytes()).await?;
+    let _ = s.shutdown().await;
+    Ok(())
+}
+
+async fn respond_bytes(
+    s: &mut TcpStream,
+    code: u16,
+    content_type: &str,
+    body: &[u8],
+) -> Result<()> {
+    let head = format!(
+        "HTTP/1.1 {code} {}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\nAccess-Control-Allow-Origin: *\r\n\r\n",
+        reason(code),
+        body.len()
+    );
+    s.write_all(head.as_bytes()).await?;
+    s.write_all(body).await?;
     let _ = s.shutdown().await;
     Ok(())
 }
@@ -790,42 +867,102 @@ fn ssdp_reply(ip: Ipv4Addr, port: u16, st: &str) -> String {
     )
 }
 
+/// 去掉 ST 末尾通配符和版本号，兼容 MediaRenderer:2 / :* 等写法。
+fn st_family(st: &str) -> String {
+    let s = st.trim().trim_end_matches('*').trim_end_matches(':');
+    if let Some((base, last)) = s.rsplit_once(':') {
+        if !last.is_empty() && last.chars().all(|c| c.is_ascii_digit()) {
+            return base.to_string();
+        }
+    }
+    s.to_string()
+}
+
+/// 把手机发来的 ST 归一化到本接收端真正实现的类型；None 表示不支持。
+fn canonical_st(st: &str) -> Option<&'static str> {
+    let s = st.trim();
+    if s.eq_ignore_ascii_case("ssdp:all") {
+        return Some("ssdp:all");
+    }
+    if s.eq_ignore_ascii_case(RENDERER_UDN) {
+        return Some(RENDERER_UDN);
+    }
+    if s.eq_ignore_ascii_case("upnp:rootdevice") {
+        return Some("upnp:rootdevice");
+    }
+    let family = st_family(s);
+    let upnp_renderer = st_family(RENDERER_DEVICE_TYPE);
+    let dlna_renderer = st_family(DLNA_DEVICE_TYPE);
+    if family.eq_ignore_ascii_case(&upnp_renderer)
+        || family.eq_ignore_ascii_case(&dlna_renderer)
+        || family.eq_ignore_ascii_case("urn:schemas-dlna-org:device-1-0")
+    {
+        return Some(RENDERER_DEVICE_TYPE);
+    }
+    for (service, base) in [
+        (AV_SERVICE, st_family(AV_SERVICE)),
+        (CM_SERVICE, st_family(CM_SERVICE)),
+        (RC_SERVICE, st_family(RC_SERVICE)),
+    ] {
+        if family.eq_ignore_ascii_case(&base) {
+            return Some(service);
+        }
+    }
+    None
+}
+
 fn search_replies(req: &str, port: u16, from: &IpAddr) -> Vec<String> {
     let Some(st) = header_value(req, "st") else {
+        push_diag("m-search", format!("{from} 缺少 ST，忽略"));
         return Vec::new();
     };
     let st = st.trim().to_string();
-    let Some(ip) = local_ip_for(&from.to_string()).or_else(default_local_ip) else {
+    let Some(ip) = local_ip_for_peer(*from) else {
+        push_diag("m-search", format!("ST={st} from={from} 无法确定本地 IP"));
         return Vec::new();
     };
     if st.eq_ignore_ascii_case("ssdp:all") {
-        return [RENDERER_UDN, "upnp:rootdevice", RENDERER_DEVICE_TYPE]
-            .iter()
-            .map(|s| ssdp_reply(ip, port, s))
-            .collect();
+        let replies: Vec<String> = [
+            RENDERER_UDN,
+            "upnp:rootdevice",
+            RENDERER_DEVICE_TYPE,
+            DLNA_DEVICE_TYPE,
+            AV_SERVICE,
+            CM_SERVICE,
+            RC_SERVICE,
+        ]
+        .iter()
+        .map(|s| ssdp_reply(ip, port, s))
+        .collect();
+        push_diag("m-search", format!("ST={st} from={from} IP={ip} -> 全部类型"));
+        return replies;
     }
-    let supported = [
-        RENDERER_DEVICE_TYPE,
-        "upnp:rootdevice",
-        RENDERER_UDN,
-        AV_SERVICE,
-        CM_SERVICE,
-        RC_SERVICE,
-    ];
-    if !supported.iter().any(|s| s.eq_ignore_ascii_case(&st)) {
-        return Vec::new();
+    match canonical_st(&st) {
+        Some(target) => {
+            push_diag("m-search", format!("ST={st} from={from} IP={ip} -> {target}"));
+            vec![ssdp_reply(ip, port, target)]
+        }
+        None => {
+            push_diag("m-search", format!("ST={st} from={from} 不支持，忽略"));
+            Vec::new()
+        }
     }
-    vec![ssdp_reply(ip, port, &st)]
 }
 
 fn notify_alive(port: u16) {
     let target = SocketAddr::from((SSDP_GROUP, 1900));
+    let mut sent = 0usize;
     for ip in local_ipv4s() {
         let Ok(sock) = UdpSocket::bind((ip, 0)) else {
             continue;
         };
         let _ = sock.set_multicast_ttl_v4(2);
-        for nt in [RENDERER_DEVICE_TYPE, "upnp:rootdevice", RENDERER_UDN] {
+        for nt in [
+            RENDERER_DEVICE_TYPE,
+            DLNA_DEVICE_TYPE,
+            "upnp:rootdevice",
+            RENDERER_UDN,
+        ] {
             let msg = format!(
                 "NOTIFY * HTTP/1.1\r\nHOST: 239.255.255.250:1900\r\n\
                  CACHE-CONTROL: max-age=1800\r\n\
@@ -835,9 +972,12 @@ fn notify_alive(port: u16) {
                  USN: {}\r\nBOOTID.UPNP.ORG: 1\r\nCONFIGID.UPNP.ORG: 1\r\n\r\n",
                 usn_for(nt)
             );
-            let _ = sock.send_to(msg.as_bytes(), target);
+            if sock.send_to(msg.as_bytes(), target).is_ok() {
+                sent += 1;
+            }
         }
     }
+    push_diag("notify", format!("ssdp:alive 发出 {sent} 个包，端口 {port}"));
 }
 
 fn spawn_ssdp(port: u16) {
@@ -845,6 +985,8 @@ fn spawn_ssdp(port: u16) {
     let first = renderer_socket();
     if first.is_some() {
         SSDP_READY.store(true, Ordering::Relaxed);
+    } else {
+        push_diag("ssdp", "1900 端口绑定失败，后台每 20 秒重试");
     }
     std::thread::spawn(move || {
         // 1900 被占用时持续重试，避免开机时机不对就永久降级
@@ -858,12 +1000,15 @@ fn spawn_ssdp(port: u16) {
             },
         };
         SSDP_READY.store(true, Ordering::Relaxed);
-        let mut last_notify = Instant::now()
-            .checked_sub(Duration::from_secs(3600))
-            .unwrap_or_else(Instant::now);
+        // 部分手机只被动监听 NOTIFY，启动后连发 3 次降低漏包概率
+        for _ in 0..3 {
+            notify_alive(port);
+            std::thread::sleep(Duration::from_millis(200));
+        }
+        let mut last_notify = Instant::now();
         let mut buf = [0u8; 2048];
         loop {
-            if last_notify.elapsed() >= Duration::from_secs(600) {
+            if last_notify.elapsed() >= Duration::from_secs(120) {
                 notify_alive(port);
                 last_notify = Instant::now();
             }
@@ -889,16 +1034,6 @@ pub fn start_renderer(port: u16) {
         return;
     }
     spawn_ssdp(port);
-    std::thread::spawn(move || {
-        // 等 SSDP 就绪后补一次 alive 通告
-        for _ in 0..30 {
-            if renderer_ready() {
-                notify_alive(port);
-                return;
-            }
-            std::thread::sleep(Duration::from_secs(1));
-        }
-    });
 }
 
 fn renderer_envelope(service: &str, action: &str, inner: &str) -> String {
@@ -1097,6 +1232,7 @@ fn soap_dispatch(path: &str, head: &str, body: &str, peer: &str) -> (u16, String
     } else {
         service
     };
+    push_diag("soap", format!("{}#{action} from={peer}", service));
     if action.is_empty() {
         return (500, renderer_fault(401, "Invalid Action"));
     }
@@ -1130,21 +1266,35 @@ async fn respond_subscribe(s: &mut TcpStream) -> Result<()> {
     Ok(())
 }
 
+const ICON_PNG_B64: &str =
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFAAH/q842iQAAAABJRU5ErkJggg==";
+
 fn description_xml(base: &str) -> String {
+    let base = xml_escape(base);
     format!(
         "<?xml version=\"1.0\" encoding=\"utf-8\"?>\r\n\
-         <root xmlns=\"urn:schemas-upnp-org:device-1-0\">\
+         <root xmlns=\"urn:schemas-upnp-org:device-1-0\" xmlns:dlna=\"urn:schemas-dlna-org:device-1-0\">\
          <specVersion><major>1</major><minor>0</minor></specVersion>\
          <URLBase>{base}/</URLBase>\
          <device>\
          <deviceType>{RENDERER_DEVICE_TYPE}</deviceType>\
          <friendlyName>{RENDERER_NAME}</friendlyName>\
          <manufacturer>IPTV Scan Studio</manufacturer>\
+         <manufacturerURL>https://github.com/</manufacturerURL>\
          <modelDescription>接收手机投屏并实时生成 M3U 播放列表</modelDescription>\
          <modelName>IPTVScanRenderer</modelName>\
          <modelNumber>1</modelNumber>\
+         <modelURL>https://github.com/</modelURL>\
          <serialNumber>iptv-scan-studio</serialNumber>\
          <UDN>{RENDERER_UDN}</UDN>\
+         <UPC>000000000000</UPC>\
+         <dlna:X_DLNADOC>DMR</dlna:X_DLNADOC>\
+         <dlna:X_DLNACAT>AVC</dlna:X_DLNACAT>\
+         <presentationURL>{base}/</presentationURL>\
+         <iconList><icon>\
+         <mimetype>image/png</mimetype><width>1</width><height>1</height><depth>8</depth>\
+         <url>{base}/dlna/icon.png</url>\
+         </icon></iconList>\
          <serviceList>\
          <service><serviceType>{AV_SERVICE}</serviceType>\
          <serviceId>urn:upnp-org:serviceId:AVTransport</serviceId>\
@@ -1369,6 +1519,10 @@ async fn handle_dlna(
     host: Option<&str>,
     peer: &str,
 ) -> Result<()> {
+    push_diag(
+        "http",
+        format!("{method} {path} from={peer} host={}", host.unwrap_or("-")),
+    );
     let base = match host.map(str::trim).filter(|h| !h.is_empty()) {
         Some(h) => format!("http://{h}"),
         None => format!(
@@ -1390,6 +1544,10 @@ async fn handle_dlna(
         "/dlna/RenderingControl.xml" => {
             respond(s, 200, "text/xml; charset=\"utf-8\"", RC_SCPD).await?;
         }
+        "/dlna/icon.png" => match b64_decode(ICON_PNG_B64) {
+            Some(bytes) => respond_bytes(s, 200, "image/png", &bytes).await?,
+            None => respond(s, 404, "text/plain", "not found").await?,
+        },
         "/dlna/avt" | "/dlna/cm" | "/dlna/rc" => {
             if method.eq_ignore_ascii_case("SUBSCRIBE") {
                 respond_subscribe(s).await?;
