@@ -21,10 +21,8 @@ pub fn run() {
         .setup(|app| {
             let paths = AppPaths::resolve(&app.handle());
             app.manage(AppState::new(paths));
-            tauri::async_runtime::spawn(async {
-                // 接收端（SSDP）不随程序启动，点开「投屏记录」时才启动
-                let _ = dlna::ensure_server().await;
-            });
+            // 中转服务、DLNA 接收端都按需启动：
+            // 中转在「推流到 TV」选中转模式时启动，接收端在点开「投屏记录」时启动
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
