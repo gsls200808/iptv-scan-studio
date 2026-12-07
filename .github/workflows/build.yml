@@ -228,6 +228,13 @@ jobs:
           path: dist
           merge-multiple: true
 
+      # 同一版本号重发时，先删掉同名旧 Release，避免旧的安装包残留
+      - name: 删除同名旧 Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release delete "${GITHUB_REF_NAME}" --repo "${{ github.repository }}" --yes || true
+
       - name: 清理历史 Release 中的打包工具残留
         env:
           GH_TOKEN: ${{ github.token }}
