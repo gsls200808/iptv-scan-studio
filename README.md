@@ -1,8 +1,9 @@
 # IPTV 直播源检验与盲扫工具
 
-基于 **Rust + Tauri 2 + Vue 3** 的桌面工具：批量生成/导入直播源地址，检测可用性，自动抓帧截图，并用本地 ONNX 模型识别台标、输出频道名；导入播放列表时可对原有频道名做模型纠错。
+基于 **Rust + Tauri 2 + Vue 3** 的桌面工具：批量生成/导入直播源地址，检测可用性，自动抓帧截图，并用本地 ONNX 模型识别台标、输出频道名；导入播放列表时可对原有频道名做模型纠错。还可将直播源通过 DLNA 推流到电视，并作为 DLNA/DIAL 接收端记录手机投屏地址、生成 M3U 播放列表。
 
 - 项目路径：`D:\code\iptv-scan-studio`
+- 当前版本：`0.1.23`
 - 发布程序：`src-tauri\target\release\iptv-scan-studio.exe`（同目录需带 `models\` 与 `onnxruntime.dll`）
 
 ## 功能
@@ -13,7 +14,7 @@
   - `http://host/(1-99)/(a-f)/index.m3u8`（两个变量同时循环，共 594 条）
   - 起止位数相同且以 `0` 开头时才补零，否则按整数递增。
 - 支持十六进制循环：区间任一端含 `a`-`f` 时按 16 进制展开，例如 `(0-f)`、`(00-ff)`、`(0a-1f)`；两端都是纯数字时仍按十进制处理。
-- 内置运营商预设（辽宁移动等），可估算地址总数。
+- 内置省份 / 运营商 / 段位三级预设，可估算地址总数。
 - 并发数、单条超时、最大地址数可调，支持中途停止。
 
 ### 2. 播放列表导入
@@ -39,7 +40,21 @@
 - 识别结果含频道名、置信度、来源（baseline / corner / hier / paid_text / paid）、Top-5 候选。
 
 ### 6. 导出
-- 仅导出有效条目为 m3u，优先使用识别/纠错后的频道名。
+- 可按有效性与清晰度（标清 / 高清 / 4K / 8K，多选）筛选导出。
+- 输出 m3u，优先使用识别/纠错后的频道名。
+
+### 7. 推流到电视（DLNA）
+- 对有效条目点击「推流到 TV」，搜索局域网内的 DLNA MediaRenderer（约 2.5 秒），可重新搜索。
+- **直推模式**：把源地址直接写入电视的 AVTransport（`SetAVTransportURI` + `Play`）。
+- **中转模式**：在本机 `18080–18094` 启动 HTTP 中转（全部占用时退化为随机端口），把 HLS 播放列表与分片地址改写为本机代理地址后再推给电视；仅支持 http(s) 单播源。
+- `rtp://`、`udp://`、`igmp://` 组播源无法由 DLNA 电视端加入，会直接提示不支持。
+
+### 8. 投屏记录（DLNA + DIAL 接收）
+- 打开「投屏记录」时才按需启动接收端（不随程序启动）：监听 UDP `1900` 的 SSDP，并复用中转服务端口提供 HTTP 端点。
+- 同时兼容标准 DLNA（`MediaRenderer`）与 **DIAL**（`urn:dial-multiscreen-org:service:dial:1`；学习强国走 DIAL 发现，中国广电走标准 DLNA）。手机投屏列表里显示为「IPTV Scan Studio 投屏接收」。
+- 手机投屏后自动记录标题与地址，同名同地址去重，最多保留 500 条；可导出为 M3U，也可直接订阅 `http://<本机IP>:<端口>/m3u` 实时获取播放列表。
+- 面板每 2.5 秒刷新，并提供「发现诊断」折叠区，显示最近 80 条 M-SEARCH / HTTP / SOAP / DIAL 请求，便于排查不同手机 App 的协议差异。
+- 服务按需启动：只有「推流到 TV」选中转模式或打开「投屏记录」时才会启动；关闭面板不会停止已启动的服务。
 
 ## 模型
 
@@ -163,18 +178,22 @@ iptv-scan-studio/
 │   └── styles.css
 ├── src-tauri/              # Rust 后端
 │   ├── src/
-│   │   ├── commands.rs     # 7 个 Tauri 命令与扫描编排
+│   │   ├── commands.rs     # 15 个 Tauri 命令与扫描/投屏编排
+│   │   ├── dlna.rs         # SSDP 发现、SOAP 控制、DLNA/DIAL 接收端与中转服务
+│   │   ├── castlog.rs      # 投屏记录的内存存储与 M3U 导出
 │   │   ├── scan/           # expr 表达式、playlist 解析、validate 校验
 │   │   ├── media.rs        # ffmpeg 抓帧
 │   │   ├── infer/logo.rs   # 台标识别与决策链
 │   │   ├── ocr/            # PaddleOCR det/rec ONNX 推理
 │   │   ├── imageutil.rs    # 缩放/裁剪/letterbox/归一化
 │   │   ├── models.rs       # logo_meta.json 结构与权重加载
-│   │   └── state.rs        # 路径解析、引擎缓存、扫描会话
+│   │   ├── state.rs        # 路径解析、引擎缓存、扫描会话
+│   │   └── bin/reco_test.rs # 模型离线验证程序（不参与主程序构建）
 │   ├── capabilities/       # 权限（窗口尺寸调整等）
-│   └── tauri.conf.json     # 打包资源与 assetProtocol 配置
+│   └── tauri.conf.json     # 窗口、assetProtocol 与打包配置
 └── tools/
-    └── export_models.py    # 训练包 → ONNX 导出脚本
+    ├── export_models.py    # 训练包 → ONNX 导出脚本
+    └── fetch_ort.py        # CI 下载 ONNX Runtime 动态库
 ```
 
 ## 运行依赖 ffmpeg
@@ -245,13 +264,15 @@ npm run tauri dev
 npm run tauri build -- --no-bundle
 ```
 
+推送 `v*` 标签会触发 GitHub Actions 构建 Windows / Linux / macOS 三端制品并发布 Release；同名 Release 会先删除旧制品再上传新构建。
+
 Windows GNU 工具链需保证 MinGW 的 `bin` 在 PATH 中，例如：
 
 ```powershell
 $env:Path="C:\Users\admin\mingwbin\mingw64\bin;C:\Users\admin\.cargo\bin;"+$env:Path
 ```
 
-产物：`src-tauri\target\release\iptv-scan-studio.exe`，构建会同时把 `models/` 与 `onnxruntime.dll` 复制到该目录，可整体拷贝分发。
+产物：`src-tauri\target\release\iptv-scan-studio.exe`。便携分发需要把 `models/` 与 `onnxruntime.dll` 放到 exe 同目录（CI 的 `build.yml` 会自动复制并生成 `IPTV-Scan-Studio_<版本>_windows-x64-portable.zip`）。
 
 ### 模型目录解析顺序
 1. exe 同目录 `models/`
@@ -270,3 +291,7 @@ $env:Path="C:\Users\admin\mingwbin\mingw64\bin;C:\Users\admin\.cargo\bin;"+$env:
 - MSI/NSIS 安装包需要联网下载 WiX/NSIS；离线环境请使用 `--no-bundle` 的便携目录。
 - 双击列表缩略图依赖 `assetProtocol` 的 `$APPDATA/**` 作用域，若修改截图目录需同步调整 `tauri.conf.json`。
 - `src-tauri/src/bin/reco_test.rs` 为模型离线验证用的调试程序，不参与主程序构建。
+- 投屏记录只保存在内存，退出程序即丢失；同名同地址去重后最多保留 500 条。
+- 接收端依赖 UDP `1900` 与 HTTP `18080–18094`；Windows 上 1900 常被 SSDP Discovery 服务占用，代码通过地址复用共存，绑定失败时面板会显示「SSDP 未监听」。
+- DIAL 设备描述内置了 `YouTube`、`Netflix`、`xuexi`、`xuexiqiangguo`、`com.xuexi`、`IPTVScan` 等应用名，但 `/dial/apps/*` 会通配处理；若启动请求中没有可解析的 http(s) 地址，则不会写入投屏记录。
+- 中转模式只会改写 HLS 播放列表里的地址与 `URI=` 属性，非 HLS 流直接透传；多网卡/VPN 环境下 SSDP 应答优先选与手机同子网的 IP，仍可能选错。
