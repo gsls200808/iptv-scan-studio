@@ -227,6 +227,7 @@ const presets: ProvincePreset[] = [
         value:
           "http://116.199.5.58:8114/index.m3u8?3Fsv_chan_hls_se_idx=(1-60)&FvSeid=1&Fsv_ctype=LIVES&Fsv_otype=1&Provider_id=&Pcontent_id=.m3u8",
       },
+      { label: "广东电信 · 组播", value: "rtp://239.77.(0-1).(1-255):5146" },
     ],
   },
   {
